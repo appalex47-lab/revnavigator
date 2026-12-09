@@ -8,6 +8,8 @@
  *  - La META (objetivo) crece sobre el monto TOTAL: meta = base total × (1 + g). Se reparte por canal según su participación
  *    (por defecto, la de la base; editable). El crecimiento por canal es un resultado, no un dato de entrada.
  *  - La PROYECCIÓN (lo que esperamos) aplica a cada canal el ritmo de su ventana (por defecto los últimos 2 meses cerrados; la calibración puede elegir 3, 6 o 12) contra los mismos meses del año anterior.
+ *  - La META PERSONALIZADA es opcional: una cifra exacta que te piden (o un % exacto sobre la base). Convive con la propuesta: tú eliges cuál usas
+ *    («use»). La proyección sigue saliendo de los datos y no cambia; solo cambia contra qué meta se mide la brecha y qué meta se reparte/guarda.
  *  - La BRECHA es meta − proyección; «qué tendría que pasar» dice cuánto subiría, por separado, el volumen, el CR o el AOV para cerrarla.
  * Una proyección es una estimación con reglas, no un pronóstico estadístico: depende de que el ritmo reciente se mantenga.
  */
@@ -23,6 +25,23 @@
   const ymKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const monthEnd = (y, m) => `${ymKey(y, m)}-${String(daysIn(y, m)).padStart(2, '0')}`;
   const cellValue = (c) => (c && (c.source === 'observed' || c.source === 'calculated') && fin(c.value) ? c.value : null);
+
+  /** Lee una cifra escrita a mano: «464,545,315», «464.545.315», «$464 545 315», «464.5M», «464 millones». Devuelve pesos enteros (> 0) o null. */
+  function parseAmount(text) {
+    if (typeof text === 'number') return fin(text) && text > 0 ? Math.round(text) : null;
+    let s = String(text === undefined || text === null ? '' : text).trim().toLowerCase().replace(/[$\s]/g, '').replace(/mxn|pesos?|m\.n\./g, '');
+    if (!s) return null;
+    let mult = 1; const mm = s.match(/^(.*?)(millones|millon|mdp|mm|m)$/);
+    if (mm) { mult = 1e6; s = mm[1]; }
+    if (!/^\d[\d.,]*$/.test(s)) return null;
+    let n;
+    if (mult > 1) n = Number(s.replace(',', '.'));                                  // «464.5M» o «464,5M»: el separador es decimal
+    else if (/^\d{1,3}(\.\d{3})+$/.test(s)) n = Number(s.replace(/\./g, ''));     // «464.545.315»: puntos de miles
+    else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) n = Number(s.replace(/,/g, '')); // «464,545,315»
+    else n = Number(s.replace(',', '.'));
+    n = n * mult;
+    return fin(n) && n >= 1 ? Math.round(n) : null;
+  }
 
   /**
    * Agrega venta, pedidos y volumen por canal y mes (histórico + venta real; la venta real manda sobre el histórico).
@@ -120,6 +139,8 @@
    * @param {object} store
    * @param {{ baseYear:number, growth:number, shares?:object|null, today?:string, forecastRun?:object|null, calibration?:object|null }} o
    *   `calibration` = { windows:{canal:2|3|6|12}, shareMethod, shapeMethod } (ver projectionCalibration); sin él, la regla original.
+   *   `custom` = { amount } (cifra exacta) o { growth } (% exacto sobre la base) y `use` = 'proposed' | 'custom' (por defecto 'proposed'):
+   *   sin `custom`, o con use ≠ 'custom', todo sale idéntico a antes.
    */
   function build(store, o) {
     const baseYear = o.baseYear, targetYear = baseYear + 1, g = o.growth;
@@ -151,7 +172,11 @@
       const sum = arr.reduce((a, b) => a + (b || 0), 0);
       if (arr.every((v) => v !== null) && Math.abs(sum - 100) < 0.05) { weights = arr; sharesCustom = true; }
     }
-    const metaTotal = Math.round(baseTotal * (1 + g));
+    const proposedTotal = Math.round(baseTotal * (1 + g));
+    const cu = o.custom || null; let customTotal = null;
+    if (cu) { const a = cu.amount !== undefined && cu.amount !== null && cu.amount !== '' ? parseAmount(cu.amount) : (fin(cu.growth) ? Math.round(baseTotal * (1 + cu.growth)) : null); customTotal = a && a > 0 ? a : null; }
+    const useCustom = o.use === 'custom' && customTotal !== null;
+    const metaTotal = useCustom ? customTotal : proposedTotal;      // la meta en uso: la que se reparte, se compara y se guarda
     const metaCh = split(metaTotal, weights);
 
     // ---- proyección: ritmo de los últimos 2 meses cerrados, por canal ----
@@ -208,7 +233,14 @@
     }
     // ---- sensibilidad al crecimiento ----
     const gs = [...new Set([0.1, 0.12, 0.16, 0.2, Math.round(g * 1000) / 1000])].sort((a, b) => a - b);
-    const sensitivity = gs.map((x) => { const meta = Math.round(baseTotal * (1 + x)); return { growth: x, meta, gap: meta - projTotal, uplift: projTotal > 0 ? meta / projTotal - 1 : null, current: Math.abs(x - g) < 1e-9 }; });
+    const sensitivity = gs.map((x) => { const meta = Math.round(baseTotal * (1 + x)); return { growth: x, meta, gap: meta - projTotal, uplift: projTotal > 0 ? meta / projTotal - 1 : null, current: !useCustom && Math.abs(x - g) < 1e-9 }; });
+    if (useCustom && baseTotal > 0) {   // con la meta personalizada, su fila exacta es «la que usas»
+      sensitivity.push({ growth: customTotal / baseTotal - 1, meta: customTotal, gap: customTotal - projTotal, uplift: projTotal > 0 ? customTotal / projTotal - 1 : null, current: true, custom: true });
+      sensitivity.sort((a, b) => a.growth - b.growth);
+    }
+    // ---- las dos metas lado a lado (la propuesta siempre; la personalizada solo si hay cifra) ----
+    const mk = (total) => ({ total, growth: baseTotal > 0 ? total / baseTotal - 1 : null, gap: total - projTotal, uplift: projTotal > 0 ? total / projTotal - 1 : null });
+    const metas = { proposed: mk(proposedTotal), custom: customTotal !== null ? mk(customTotal) : null, used: useCustom ? 'custom' : 'proposed' };
 
     // ---- reparto sugerido (solo sugerencia: la meta se reparte como tú decidas) ----
     let suggestedShares = null;
@@ -217,7 +249,7 @@
 
     return { baseYear, targetYear, growth: g, today, hasData: true, sharesCustom, suggestedShares, calibration: calInfo,
       base: { total: baseTotal, channels: chans },
-      meta: { total: metaTotal, growth: baseTotal > 0 ? metaTotal / baseTotal - 1 : null },
+      meta: { total: metaTotal, growth: baseTotal > 0 ? metaTotal / baseTotal - 1 : null, kind: useCustom ? 'custom' : 'proposed' }, metas,
       projection: { total: projTotal, growth: baseTotal > 0 ? projTotal / baseTotal - 1 : null },
       gap: { total: metaTotal - projTotal, uplift: upTotal },
       rows, monthly, sensitivity, forecastClose, notes, warnings, channels: chans };
@@ -226,7 +258,7 @@
   /** Export de la proyección (JSON) con sus supuestos y notas. */
   function toExport(res, { app = 'RevNavigator', version = '' } = {}) {
     if (!res || !res.hasData) return { app, version, empty: true };
-    return { app, version, kind: 'projection', baseYear: res.baseYear, targetYear: res.targetYear, assumptions: { growthOnTotalTarget: res.growth, minCoverage: MIN_COVERAGE, sharesCustom: res.sharesCustom,
+    return { app, version, kind: 'projection', baseYear: res.baseYear, targetYear: res.targetYear, assumptions: { growthOnTotalTarget: res.growth, metaUsed: res.meta.kind || 'proposed', metaProposed: res.metas ? res.metas.proposed.total : null, metaCustom: res.metas && res.metas.custom ? res.metas.custom.total : null, minCoverage: MIN_COVERAGE, sharesCustom: res.sharesCustom,
         baseRule: `meses cerrados de ${res.baseYear}; los que faltan, del mismo mes de ${res.baseYear - 1}`, projectionRule: 'ritmo de la ventana de cada canal (meses cerrados) contra los mismos meses del año anterior', calibration: res.calibration ? { applied: res.calibration.applied, windows: res.calibration.params.windows, shareMethod: res.calibration.params.shareMethod, shapeMethod: res.calibration.params.shapeMethod } : null },
       generatedFor: res.today, base: res.base.total, meta: res.meta.total, projection: res.projection.total, gap: res.gap.total,
       byChannel: res.rows.map((r) => ({ channel: r.id, base: r.base, meta: r.meta, metaGrowth: r.metaGrowth, projection: r.proj, projectionGrowth: r.projGrowth, gap: r.gap, last2Months: r.last2, requiredUplift: r.needs })),
@@ -242,5 +274,5 @@
     return out.join('\n') + '\n';
   }
 
-  FP.projection = { build, collect, series, toExport, toCsv, MIN_COVERAGE, MONTHS };
+  FP.projection = { build, collect, series, toExport, toCsv, parseAmount, MIN_COVERAGE, MONTHS };
 })(typeof window !== 'undefined' ? window : globalThis);
