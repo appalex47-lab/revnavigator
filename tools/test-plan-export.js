@@ -5,7 +5,7 @@ const ctx = { console, Math, Number, Object, Array, Date, JSON, Set, String, Err
 const IDS = ['ecommerce', 'app', 'whatsapp', 'llamadas'];
 ctx.FP = { config: { channelIds: IDS, channels: IDS.map((id) => ({ id, label: { ecommerce: 'Ecommerce', app: 'App', whatsapp: 'WhatsApp', llamadas: 'Llamadas' }[id] })) }, calendar: { toISODate: (d) => d.toISOString().slice(0, 10) } };
 ctx.FP.dataStore = { cached: (store, key, deps, fn) => fn(), resolveLatest: (store, type) => (type === 'historical' ? store.rows : []) };
-['js/calculations/weights.js', 'js/forecast/distribution.js', 'js/projection/projectionCalibration.js', 'js/projection/projection.js', 'js/export/zip.js', 'js/export/xlsxWriter.js', 'js/export/planExport.js'].forEach((f) => { if (fs.existsSync(f)) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx); });
+['js/calculations/weights.js', 'js/forecast/distribution.js', 'js/projection/projectionCalibration.js', 'js/projection/projection.js', 'js/projection/projectionDrivers.js', 'js/export/zip.js', 'js/export/xlsxWriter.js', 'js/export/planExport.js'].forEach((f) => { if (fs.existsSync(f)) vm.runInContext(fs.readFileSync(f, 'utf8'), ctx); });
 const PJ = ctx.FP.projection, PE = ctx.FP.planExport; let bad = 0, n = 0;
 const t = (name, c, d) => { n++; console.log((c ? '✔ ' : '✘ ') + name + (!c && d !== undefined ? ' — ' + JSON.stringify(d) : '')); if (!c) bad++; };
 const near = (a, b, e = 1e-6) => Math.abs(a - b) <= e;
@@ -81,6 +81,20 @@ t('drivers sin ticket o sin tráfico quedan vacíos, no NaN', (() => { const x =
 t('ninguna celda es NaN ni Infinity', book.sheets.every((s) => s.rows.flat().every((c) => !(c && typeof c === 'object' && typeof c.v === 'number' && !Number.isFinite(c.v)))));
 t('el nombre del archivo lleva el año objetivo', /^plan_2027_/.test(PE.fileName(B)));
 t('sin datos no exporta', (() => { try { PE.buildPlanBook({ hasData: false }); return false; } catch (e) { return true; } })());
+/* ---------- hoja Drivers ---------- */
+const cust = Object.fromEntries(IDS.map((id, i) => [id, { orders: 1000 * (i + 1), patientMonths: 800 * (i + 1), newPatients: 200 * (i + 1), reliable: true }]));
+const drv = ctx.FP.projectionDrivers.build(B, { mix: 'even', cust });
+const bookD = PE.buildPlanBook(B, { name: 'Prueba', generatedAt: '2026-10-05', drivers: drv });
+t('con drivers, la hoja «Drivers» va después del Resumen', bookD.sheets.map((x) => x.name).slice(0, 3).join('|') === 'Resumen|Drivers|Meta por mes', bookD.sheets.map((x) => x.name));
+t('sin drivers el libro no cambia (misma lista de hojas)', book.sheets.map((x) => x.name).join('|') === names.join('|') && !names.includes('Drivers'));
+const dtxt = txt(bookD.sheets[1]);
+t('«Drivers» trae total y los 4 canales, y las 7 métricas', ['Total digital', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas'].every((x) => dtxt.includes(x)) && ['Sesiones (tráfico)', 'Ticket promedio', 'Conversión (CR)', 'Pedidos', 'Pacientes nuevos', 'Pacientes recurrentes', 'Venta'].every((x) => dtxt.includes(x)));
+t('«Drivers» dice el reparto del crecimiento y que sesiones = tráfico', /Parejo/.test(dtxt) && /Sesiones y tráfico son lo mismo/.test(dtxt));
+const dv = bookD.sheets[1].rows, tr0 = dv.findIndex((r) => r[0] && r[0].v === 'Total digital'), rev = dv.slice(tr0).find((r) => r[0] === 'Venta');
+t('«Drivers»: la venta del total es la base, la proyección y la meta', rev[1].v === B.base.total && rev[2].v === B.projection.total && rev[3].v === B.meta.total, rev.slice(1, 4).map((c) => c.v));
+const crr = dv.slice(tr0).find((r) => r[0] === 'Conversión (CR)');
+t('«Drivers»: CR con delta en puntos (sin %)', crr[4].v === null && typeof crr[5].v === 'number');
+t('«Drivers» sin libro de clientes deja pacientes vacíos', (() => { const b = PE.buildPlanBook(B, { drivers: ctx.FP.projectionDrivers.build(B, {}) }), r = b.sheets[1].rows.find((x) => x[0] === 'Pacientes nuevos (estimado)'); return r && r[1].v === null; })());
 if (ctx.FP.xlsxWriter) {
   const bytes = ctx.FP.xlsxWriter.build(book);
   t('el libro se arma como .xlsx (ZIP)', bytes.length > 2000 && bytes[0] === 0x50 && bytes[1] === 0x4b);

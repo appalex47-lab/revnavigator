@@ -43,7 +43,7 @@
     cu: { status: 'idle', key: null, result: null, info: null, opts: { reactivationDays: 180, warmupDays: 180, channel: 'total' } },   // «Clientes y LTV»   // «Qué cambió desde ayer»
     stTab: 'herramienta',   // pestaña activa de Configuración (cuenta, ia, datos, herramienta, negocio)
     qFilters: { section: 'all', rule: 'all', file: 'all', page: 1 },   // filtros y página del consolidado de cuarentena
-    proj: { growth: 0.16, shares: null, channel: 'total', savedAt: null, savedTotal: null, custom: null, use: 'proposed', shape: { mode: 'v1', q4Cap: 0.30, smooth: 0.40 } },   // Proyección del próximo año (en esta sesión)   // instantánea de los lotes de Productos para Calidad de datos (ver refreshProductQuality)
+    proj: { growth: 0.16, shares: null, channel: 'total', savedAt: null, savedTotal: null, custom: null, use: 'proposed', shape: { mode: 'v1', q4Cap: 0.30, smooth: 0.40 }, drv: { mix: 'even', newShare: null, channel: 'total' }, cust: null },   // Proyección del próximo año (en esta sesión)   // instantánea de los lotes de Productos para Calidad de datos (ver refreshProductQuality)
     view: 'resumen',
     year: C.defaultYear,
     // Fase 0
@@ -4678,8 +4678,18 @@
     },
     'proj-download-xlsx'() {
       const r = FP.projectionView.compute(state); if (!r.hasData) { FP.ui.toast('No hay proyección para descargar.'); return; }
-      try { FP.xlsxWriter.download(FP.planExport.fileName(r), FP.xlsxWriter.build(FP.planExport.buildPlanBook(r, { name: C.app.name, generatedAt: r.today }))); }
-      catch (e) { FP.ui.toast(`No se pudo armar el Excel: ${e.message}`); }
+      FP.projectionView.custData(state).then((cust) => {
+        const drivers = FP.projectionDrivers.build(r, { mix: state.proj.drv.mix, newShare: state.proj.drv.newShare, cust });
+        FP.xlsxWriter.download(FP.planExport.fileName(r), FP.xlsxWriter.build(FP.planExport.buildPlanBook(r, { name: C.app.name, generatedAt: r.today, drivers })));
+      }).catch((e) => FP.ui.toast(`No se pudo armar el Excel: ${e.message}`));
+    },
+    'proj-drv-mix'(el) { state.proj.drv.mix = el.value; render(); },
+    'proj-drv-channel'(el) { state.proj.drv.channel = el.value; render(); },
+    'proj-drv-new'(el) {
+      const raw = String(el.value).trim().replace(',', '.');
+      if (raw === '') { state.proj.drv.newShare = null; render(); return; }
+      const v = Number(raw); if (!Number.isFinite(v) || v < 0 || v > 100) { FP.ui.toast('El % de pacientes nuevos va de 0 a 100.'); render(); return; }
+      state.proj.drv.newShare = v / 100; render();
     },
     'proj-custom-clear'() { state.proj.custom = null; state.proj.use = 'proposed'; state.proj.savedAt = null; render(); },
     'proj-reset'() { state.proj.growth = 0.16; state.proj.shares = null; state.proj.savedAt = null; render(); },

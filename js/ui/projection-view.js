@@ -96,6 +96,69 @@
     return card('pj-cal', 'Calibración de la proyección', `Mide en tu propio historial qué regla habría proyectado mejor y ajusta la ventana de ritmo de cada canal, el reparto sugerido y la forma de los meses.`, body);
   }
 
+  /* ---------- Pacientes del libro de clientes (async, una vez por año base y versión del libro) ---------- */
+  function custKey(state) { return `${state.year}|${FP.customerStore && FP.customerStore.version ? FP.customerStore.version() : 0}`; }
+  /** Resumen por canal { canal: {orders, patientMonths, newPatients, reliable} } o null si no hay libro. Reusa el resultado mientras el libro no cambie. */
+  function custData(state) {
+    const p = state.proj, key = custKey(state);
+    if (p.cust && p.cust.key === key) return p.cust.promise;
+    const ids = FP.config.channelIds, by = state.year;
+    const promise = (async () => {
+      if (!FP.customerStore) return null;
+      const info = await FP.customerStore.info(); if (!info) return null;
+      const rs = await Promise.all(ids.map((ch) => FP.customerStore.analyze({ channel: ch, from: `${by}-01-01`, to: `${by}-12-31` })));
+      const out = {}; ids.forEach((ch, i) => { const sm = FP.projectionDrivers.custSummary(rs[i]); if (sm) out[ch] = sm; });
+      return Object.keys(out).length ? out : null;
+    })();
+    const slot = p.cust = { key, status: 'loading', data: null, promise };
+    promise.then((d) => { if (p.cust === slot) { slot.status = 'ready'; slot.data = d; if (document.getElementById('projection-view') && state.proj === p) render(state); } },
+      () => { if (p.cust === slot) { slot.status = 'ready'; slot.data = null; if (document.getElementById('projection-view')) render(state); } });
+    return promise;
+  }
+
+  const num = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v).toLocaleString('es-MX') : '—');
+  const cr2 = (v) => (typeof v === 'number' && isFinite(v) ? `${(v * 100).toFixed(2)} %` : '—');
+  const sgn = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
+  const fv = (unit, v) => (typeof v !== 'number' || !isFinite(v) ? '—' : unit === 'money' ? money(v) : unit === 'pct' ? cr2(v) : num(v));
+  /** Delta o brecha: arriba el % (o puntos para el CR), abajo la diferencia absoluta. */
+  function fd(unit, d) {
+    if (!d || d.abs === null) return '—';
+    if (unit === 'pct') return `${sgn(d.abs)}${Math.abs(d.abs).toFixed(2)} pp`;
+    const abs = `${sgn(d.abs)}${unit === 'money' ? money(Math.abs(d.abs)) : num(Math.abs(d.abs))}`;
+    return d.rel === null ? abs : `${pct(d.rel)}<span class="cell-sub">${abs}</span>`;
+  }
+
+  function driversCard(state, res, esc) {
+    const D = FP.projectionDrivers, dr = state.proj.drv || { mix: 'even', newShare: null, channel: 'total' }, by = res.baseYear, ty = res.targetYear;
+    if (!state.proj.cust || state.proj.cust.key !== custKey(state)) custData(state);   // sin resultado vigente (o el libro cambió): se vuelve a leer
+    const cst = state.proj.cust, ready = Boolean(cst && cst.status === 'ready');
+    const d = D.build(res, { mix: dr.mix, newShare: dr.newShare, cust: ready ? cst.data : null });
+    if (!d.hasData) return '';
+    const notes = ready ? d.notes : ['Calculando pacientes desde el libro de clientes…'];
+    const sel = dr.channel === 'total' || d.rows.some((r) => r.id === dr.channel) ? dr.channel : 'total';
+    const row = sel === 'total' ? d.total : d.rows.find((r) => r.id === sel);
+    const order = ['sessions', 'aov', 'cr', 'orders', 'newPatients', 'recPatients', 'revenue'];
+    const ms = order.map((k) => row.metrics.find((m) => m.key === k));
+    const body = ms.map((m) => { const dim = !m.available && m.base === null;
+      return `<tr${m.key === 'revenue' ? ' class="row--total"' : ''}><th scope="row">${esc(m.label)}${m.key === 'newPatients' || m.key === 'recPatients' ? '<span class="cell-sub">estimado</span>' : ''}</th>
+        <td class="num">${fv(m.unit, m.base)}</td><td class="num">${fv(m.unit, m.proj)}</td><td class="num">${fv(m.unit, m.meta)}</td>
+        <td class="num">${fd(m.unit, m.dProj)}</td><td class="num">${fd(m.unit, m.dMeta)}</td><td class="num">${fd(m.unit, m.gap)}</td></tr>`; }).join('');
+    const chOpts = [['total', 'Total digital'], ...d.rows.map((r) => [r.id, r.label])].map(([k, l]) => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    const mixOpts = Object.entries(D.MIXES).map(([k, v]) => `<option value="${k}" ${k === d.mix ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
+    const nw = typeof dr.newShare === 'number' ? (dr.newShare * 100).toFixed(1).replace(/\.0$/, '') : '';
+    const controls = `<div class="filters">
+        <div class="field"><label for="proj-dch" class="field__hint">Canal</label><select id="proj-dch" data-action="proj-drv-channel">${chOpts}</select></div>
+        <div class="field"><label for="proj-dmix" class="field__hint">Cómo se reparte el crecimiento</label><select id="proj-dmix" data-action="proj-drv-mix" aria-describedby="proj-dmix-h">${mixOpts}</select>
+          <span class="field__hint" id="proj-dmix-h">Es un supuesto para dimensionar, no un pronóstico. Sesiones × CR × ticket siempre suman la venta.</span></div>
+        <div class="field"><label for="proj-dnew" class="field__hint">% de pacientes nuevos en ${ty}</label>
+          <div class="field__inline"><input id="proj-dnew" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="${nw}" placeholder="Como ${by}" data-action="proj-drv-new" aria-describedby="proj-dnew-h"><span aria-hidden="true">%</span></div>
+          <span class="field__hint" id="proj-dnew-h">Vacío = la mezcla de nuevos y recurrentes de ${by}.</span></div></div>`;
+    const noteHtml = notes.length ? `<div class="note note--warn" role="status"><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : '';
+    return card('pj-d', `Sesiones, ticket, CR, pedidos y pacientes: ${by} contra ${ty}`, `La meta y la proyección de venta traducidas a lo que tendría que pasar en cada motor. Delta = ${ty} contra ${by}; brecha = meta menos proyección. Sesiones y tráfico son lo mismo.`,
+      `${controls}<div class="table-wrap"><table class="table ds-table" aria-label="Metas de sesiones, ticket, conversión, pedidos y pacientes"><thead><tr><th scope="col">Métrica</th><th scope="col" class="num">Base ${by}</th><th scope="col" class="num">Proyección ${ty}</th><th scope="col" class="num">Meta ${ty}</th><th scope="col" class="num">Delta proyección contra ${by}</th><th scope="col" class="num">Delta meta contra ${by}</th><th scope="col" class="num">Brecha meta − proyección</th></tr></thead><tbody>${body}</tbody></table></div>
+        <p class="field__hint">Pacientes: «activos por mes» (un paciente que compra en 3 meses cuenta 3 veces; los nuevos son únicos). Recurrentes incluye reactivados. Se estiman con los pedidos y las dos razones observadas en tu libro de clientes de ${by}: pedidos por paciente y % de nuevos. Se mantienen constantes, salvo el % de nuevos si lo cambias.</p>${noteHtml}`);
+  }
+
   function render(state) {
     const esc = H().esc, el = $('projection-view'); if (!el) return;
     try { FP.app.pcalAutoCheck(); } catch (e) { /* sin calibración automática */ }
@@ -226,8 +289,9 @@
        <p class="field__hint">Guardar reemplaza las metas de ${ty} que ya tengas escritas; la app te pide confirmar si existen.</p>`);
 
     let calCard = ''; try { calCard = calibrationCard(state, res); } catch (e) { calCard = ''; }
-    el.innerHTML = top + customCard + reading + byChannel + calCard + baseCard + need + monthly + sens + save;
+    let drvCard = ''; try { drvCard = driversCard(state, res, esc); } catch (e) { drvCard = ''; }
+    el.innerHTML = top + customCard + reading + byChannel + calCard + baseCard + drvCard + need + monthly + sens + save;
   }
 
-  FP.projectionView = { render, compute };
+  FP.projectionView = { render, compute, custData };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -64,7 +64,7 @@ async def newpage(b, w=1360, h=900, dl=False):
     try: await q.get_by_text('Ahora no', exact=True).click(timeout=1500)
     except Exception: pass
     return q
-HIDE = "document.querySelectorAll('body *').forEach((e) => { const p = getComputedStyle(e).position; if (p === 'fixed' || p === 'sticky') e.style.visibility = 'hidden'; })"
+HIDE = "document.querySelectorAll('body *').forEach((e) => { const p = getComputedStyle(e).position; if ((p === 'fixed' || p === 'sticky') && !e.closest('table')) e.style.visibility = 'hidden'; if (e.tagName === 'TH' && p === 'sticky') e.style.position = 'static'; })"
 async def shot(q, path):
     await q.evaluate(HIDE); await q.wait_for_timeout(200)
     await q.locator('#projection-view').screenshot(path=path, type='jpeg', quality=82)
@@ -84,6 +84,7 @@ def read_xlsx(path):
     wb = openpyxl.load_workbook(path); return wb
 async def suite(q, tag, shots):
     P = lambda s: os.path.join(OUT, f'{tag}_{s}.jpg') if OUT else None
+    if tag == 'real': await typeinto(q, '#proj-ca', '464,545,315')    # con tus números: la meta personalizada que te piden
     t = await q.evaluate(VIEW)
     # ---------- Estado inicial: igual que hoy ----------
     chk(f'{tag} A1 aparece la tarjeta de forma con «Como hoy» elegido', await q.locator('input[name=proj-shape][value=v1]').is_checked() and not await q.locator('input[name=proj-shape][value=v2]').is_checked())
@@ -136,7 +137,7 @@ async def suite(q, tag, shots):
     d = await dl.value; path = os.path.join(tempfile.gettempdir(), f'{tag}_plan.xlsx'); await d.save_as(path)
     chk(f'{tag} F1 el botón descarga un .xlsx con el año en el nombre', d.suggested_filename.startswith('plan_2027_') and d.suggested_filename.endswith('.xlsx'), d.suggested_filename)
     wb = read_xlsx(path); names = wb.sheetnames
-    chk(f'{tag} F2 hojas: Resumen, Meta por mes, un canal por hoja, Supuestos', names == ['Resumen', 'Meta por mes', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas', 'Supuestos'], names)
+    chk(f'{tag} F2 hojas: Resumen, Drivers, Meta por mes, un canal por hoja, Supuestos', names == ['Resumen', 'Drivers', 'Meta por mes', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas', 'Supuestos'], names)
     ws = wb['Meta por mes']; vals = [[c for c in r] for r in ws.iter_rows(values_only=True)]
     flat = ' | '.join(str(c) for r in vals for c in r if c is not None)
     chk(f'{tag} F3 «Meta por mes» trae las dos versiones y su diferencia', 'Como hoy' in flat and 'Versión 2' in flat and 'Diferencia' in flat)
@@ -173,6 +174,7 @@ async def main():
             await suite(q, 'real', shots); await q.context.close()
             # celular con datos reales
             m = await newpage(b, 390, 844); await loadreal(m)
+            await typeinto(m, '#proj-ca', '464,545,315')
             await m.locator('input[name=proj-shape][value=v2]').check(); await m.wait_for_timeout(400)
             ov = await m.evaluate("({sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth})")
             chk('real M1 celular: la página no se desborda a lo ancho', ov['sw'] <= ov['cw'] + 1, ov)

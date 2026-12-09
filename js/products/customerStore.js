@@ -10,7 +10,7 @@
   'use strict';
   const FP = (root.FP = root.FP || {});
   const KEY = 'productCustomerLedger';
-  let cache = null, loaded = false, loading = null, gen = 0, tail = Promise.resolve();
+  let cache = null, loaded = false, loading = null, gen = 0, ver = 0, tail = Promise.resolve();
   /** Las escrituras (guardar, quitar, vaciar) van de una en una: dos a la vez se pisarían sobre copias distintas del libro. */
   const serial = (fn) => { const run = tail.then(fn, fn); tail = run.then(() => {}, () => {}); return run; };
   const analysisCache = new Map();
@@ -32,7 +32,7 @@
   async function save(ledger) {
     const r = repo(); if (!r) throw new Error('IndexedDB no está disponible.');
     await r.setMeta(KEY, { ledger, savedAt: new Date().toISOString() });
-    cache = ledger; loaded = true; analysisCache.clear();
+    cache = ledger; loaded = true; analysisCache.clear(); ver++;
   }
   /** Mezcla el borrador de un archivo en el libro. Devuelve el reporte (pedidos nuevos, reemplazados, clientes). */
   const commit = (draftLedger, batch) => serial(() => commitNow(draftLedger, batch));
@@ -50,7 +50,7 @@
     return r;
   }
   const clear = () => serial(clearNow);
-  async function clearNow() { const r = repo(); if (r) await r.setMeta(KEY, { ledger: null }); cache = null; loaded = true; analysisCache.clear(); }
+  async function clearNow() { const r = repo(); if (r) await r.setMeta(KEY, { ledger: null }); cache = null; loaded = true; analysisCache.clear(); ver++; }
   async function info() { const l = await load(); return l ? { orders: l.key.length, customers: l.customers.length, channels: l.channels.slice(), batches: l.batches.map((b) => ({ ...b })) } : null; }
   /** Análisis con caché por opciones (se invalida al cambiar el libro). */
   async function analyze(options) {
@@ -67,7 +67,9 @@
     if (!analysisCache.has(k)) analysisCache.set(k, FP.basketEngine.analyze(l, bySku, { ...FP.config.products.crossSell, strict: { minPairs: FP.config.products.crossSell.minPairs, minLift: FP.config.products.crossSell.minLift, minConf: FP.config.products.crossSell.minConf }, ...(options || {}) }));
     return analysisCache.get(k);
   }
-  function reset() { gen++; loading = null; cache = null; loaded = false; analysisCache.clear(); }
+  function reset() { gen++; ver++; loading = null; cache = null; loaded = false; analysisCache.clear(); }
+  /** Cambia cada vez que cambia el libro: sirve para saber si un resultado guardado sigue vigente. */
+  const version = () => ver;
 
-  FP.customerStore = { commit, removeBatch, clear, info, analyze, basket, load, reset };
+  FP.customerStore = { commit, removeBatch, clear, info, analyze, basket, load, reset, version };
 })(typeof window !== 'undefined' ? window : globalThis);

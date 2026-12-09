@@ -1,11 +1,11 @@
 /**
  * planExport.js — Excel «Plan del año siguiente» a partir del resultado de FP.projection.build().
  *
- * Hojas: Resumen · Meta por mes (las dos versiones) · una hoja por canal (venta del año base contra la meta, crecimiento, brecha y drivers) · Supuestos.
+ * Hojas: Resumen · Drivers (sesiones, ticket, CR, pedidos y pacientes: base, proyección, meta, deltas y brecha) · Meta por mes (las dos versiones) · una hoja por canal (venta del año base contra la meta, crecimiento, brecha y drivers) · Supuestos.
  * Las dos versiones de la distribución mensual van siempre juntas: «Como hoy» (la forma de la base) y «Versión 2» (suavizada y con tope al 4.º trimestre).
  * Todo sale de datos que ya tiene la app; no inventa cifras. Los drivers son aritmética sobre el CR y el ticket del año base (no un pronóstico).
  *
- *   buildPlanBook(res, { name?, generatedAt? }) → { sheets } para FP.xlsxWriter.build
+ *   buildPlanBook(res, { name?, generatedAt?, drivers? }) → { sheets } para FP.xlsxWriter.build
  *   fileName(res) → 'plan_2027_AAAA-MM-DD.xlsx'
  */
 (function (root) {
@@ -74,6 +74,29 @@
     R.push(note('«Sesiones» y «tráfico» son lo mismo en la app. CR = pedidos ÷ sesiones. Ticket = venta ÷ pedidos. Pedidos y sesiones solo cuentan los días con dato de tráfico.'));
     if (res.warnings && res.warnings.length) { R.push([]); R.push(head(['Avisos de la proyección'])); res.warnings.forEach((w) => R.push([w])); }
     sheets.push({ name: 'Resumen', cols: [34, 18, 18, 16, 18, 16, 22, 20, 14, 14, 11, 12], rows: R, freeze: { row: 0, col: 1 } });
+
+    // ---------------- Drivers: sesiones, ticket, CR, pedidos y pacientes (base contra meta y proyección) ----------------
+    if (o.drivers && o.drivers.hasData) {
+      const d = o.drivers, V = [];
+      const ORDER = ['sessions', 'aov', 'cr', 'orders', 'newPatients', 'recPatients', 'revenue'];
+      const cell = (unit, v) => (unit === 'money' ? money(v) : unit === 'pct' ? pct(v) : int(v));
+      const dRel = (m, x) => (m.unit === 'pct' ? { v: null } : pct(x.rel));
+      const dAbs = (m, x) => (m.unit === 'pct' ? dec(x.abs) : m.unit === 'money' ? money(x.abs) : int(x.abs));
+      V.push(title(`Sesiones, ticket, CR, pedidos y pacientes: ${by} contra ${ty}`));
+      V.push(note(`Reparto del crecimiento: ${d.mixLabel}. ${d.newShare !== null ? `% de pacientes nuevos en ${ty}: ${pctTxt(d.newShare)}.` : `% de pacientes nuevos en ${ty}: el de ${by}.`} Meta ${KIND[used]}.`));
+      V.push(note('Delta = año siguiente contra la base. Brecha = meta menos proyección. Para el CR, las diferencias van en puntos porcentuales (pp). Sesiones y tráfico son lo mismo.'));
+      [d.total, ...d.rows].forEach((r) => {
+        V.push([]); V.push([{ v: r.label, f: 'title' }]);
+        V.push(head(['Métrica', `Base ${by}`, `Proyección ${ty}`, `Meta ${ty}`, `Delta proyección contra ${by} (%)`, `Delta proyección contra ${by} (valor o pp)`, `Delta meta contra ${by} (%)`, `Delta meta contra ${by} (valor o pp)`, 'Brecha meta − proyección (%)', 'Brecha meta − proyección (valor o pp)']));
+        ORDER.forEach((k) => { const m = r.metrics.find((x) => x.key === k);
+          V.push([m.label + (k === 'newPatients' || k === 'recPatients' ? ' (estimado)' : ''), cell(m.unit, m.base), cell(m.unit, m.proj), cell(m.unit, m.meta), dRel(m, m.dProj), dAbs(m, m.dProj), dRel(m, m.dMeta), dAbs(m, m.dMeta), dRel(m, m.gap), dAbs(m, m.gap)]); });
+      });
+      V.push([]); V.push(head(['Cómo se calcula']));
+      ['Venta = sesiones × CR × ticket y pedidos = sesiones × CR. El factor de crecimiento de la venta (meta o proyección contra la base) se reparte en esos tres motores según el reparto elegido, de forma multiplicativa, así que el producto cuadra con la venta.',
+        'Pacientes: «activos por mes» (un paciente que compra en 3 meses cuenta 3 veces; los nuevos son únicos). Recurrentes incluye reactivados. Se estiman con los pedidos y dos razones observadas en el libro de clientes de la base: pedidos por paciente y % de nuevos. Se mantienen constantes en el año siguiente, salvo el % de nuevos si se cambió.',
+        'Es aritmética para dimensionar el esfuerzo, no un pronóstico de retención ni de tráfico.', ...d.notes].forEach((t) => V.push([{ v: t, f: 'wrap' }]));
+      sheets.push({ name: 'Drivers', cols: [34, 17, 17, 17, 18, 20, 18, 20, 18, 20], rows: V, freeze: { row: 0, col: 1 } });
+    }
 
     // ---------------- Meta por mes (las dos versiones) ----------------
     const M = [];
