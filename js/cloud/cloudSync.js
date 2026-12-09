@@ -182,6 +182,7 @@
    */
   const TRANSIENT = new Set([429, 502, 503, 504, 520, 521, 522, 523, 524]);
   const RETRY_WAIT = [700, 2000];
+  const PAGE_ROWS = 1000;   // tope por respuesta de PostgREST en Supabase; las listas de filas se piden por páginas de este tamaño
   let retryHook = null;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function rest(path, { method = 'GET', body, prefer, fetchImpl, session, signal } = {}) {
@@ -258,7 +259,7 @@
   async function downloadProgress({ fetchImpl, signal, onProgress, concurrency = 4 } = {}) {
     const se = await ensureSession({ fetchImpl }); if (!se.ok) return { ok: false, error: 'Inicia sesión para leer la copia de tu equipo.' };
     const session = se.session, table = cfg().table; let meta;
-    try { meta = await rest(`${table}?select=key,part,total,bytes&order=key.asc,part.asc`, { fetchImpl, session, signal }); }
+    try { meta = await listAllRows(session, fetchImpl, signal, 'key,part,total,bytes'); }   // por páginas: Supabase corta cada respuesta en 1000 filas y la copia ya tiene más (si no, «incompleta» sin estarlo)
     catch (e) { return e.aborted ? { ok: false, aborted: true } : { ok: false, error: e.message }; }
     const by = new Map(); (meta || []).forEach((r) => { if (!by.has(r.key)) by.set(r.key, []); by.get(r.key)[r.part] = r; });
     const keys = [...by.keys()]; let totalBytes = 0, doneBytes = 0;
@@ -374,10 +375,10 @@
     for (let i = 0; i < m.chunks; i++) out.push(`${baseKey}:c${(m.stamps && m.stamps[i]) || m.stamp}-${i}`);
     return out;
   }
-  async function listAllRows(session, fetchImpl) {
-    const rows = [], page = 1000;
+  async function listAllRows(session, fetchImpl, signal, cols = 'key,part,total,bytes,updated_at') {
+    const rows = [], page = PAGE_ROWS;
     for (let off = 0; ; off += page) {
-      const r = await rest(`${cfg().table}?select=key,part,total,bytes,updated_at&order=key.asc,part.asc&limit=${page}&offset=${off}`, { fetchImpl, session }) || [];
+      const r = await rest(`${cfg().table}?select=${cols}&order=key.asc,part.asc&limit=${page}&offset=${off}`, { fetchImpl, session, signal }) || [];
       rows.push(...r); if (r.length < page) break;
     }
     return rows;
