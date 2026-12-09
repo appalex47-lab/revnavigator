@@ -17,7 +17,7 @@
   function compute(state) {
     const p = state.proj;
     const forecastRun = state.fc && state.fc.run && state.fc.run.channels ? state.fc.run : null;
-    return FP.projection.build(state.store, { baseYear: state.year, growth: p.growth, shares: p.shares, forecastRun, calibration: state.pcal ? FP.projectionCalibration.paramsOf(state.pcal.saved, FP.config.channelIds) : null });
+    return FP.projection.build(state.store, { baseYear: state.year, growth: p.growth, shares: p.shares, custom: FP.app.projCustom(), use: p.use, shape: p.shape, forecastRun, calibration: state.pcal ? FP.projectionCalibration.paramsOf(state.pcal.saved, FP.config.channelIds) : null });
   }
 
   const card = (id, title, desc, body) => `<section class="panel sgcard" aria-labelledby="${id}"><div class="panel__head"><div>
@@ -96,6 +96,69 @@
     return card('pj-cal', 'Calibración de la proyección', `Mide en tu propio historial qué regla habría proyectado mejor y ajusta la ventana de ritmo de cada canal, el reparto sugerido y la forma de los meses.`, body);
   }
 
+  /* ---------- Pacientes del libro de clientes (async, una vez por año base y versión del libro) ---------- */
+  function custKey(state) { return `${state.year}|${FP.customerStore && FP.customerStore.version ? FP.customerStore.version() : 0}`; }
+  /** Resumen por canal { canal: {orders, patientMonths, newPatients, reliable} } o null si no hay libro. Reusa el resultado mientras el libro no cambie. */
+  function custData(state) {
+    const p = state.proj, key = custKey(state);
+    if (p.cust && p.cust.key === key) return p.cust.promise;
+    const ids = FP.config.channelIds, by = state.year;
+    const promise = (async () => {
+      if (!FP.customerStore) return null;
+      const info = await FP.customerStore.info(); if (!info) return null;
+      const rs = await Promise.all(ids.map((ch) => FP.customerStore.analyze({ channel: ch, from: `${by}-01-01`, to: `${by}-12-31` })));
+      const out = {}; ids.forEach((ch, i) => { const sm = FP.projectionDrivers.custSummary(rs[i]); if (sm) out[ch] = sm; });
+      return Object.keys(out).length ? out : null;
+    })();
+    const slot = p.cust = { key, status: 'loading', data: null, promise };
+    promise.then((d) => { if (p.cust === slot) { slot.status = 'ready'; slot.data = d; if (document.getElementById('projection-view') && state.proj === p) render(state); } },
+      () => { if (p.cust === slot) { slot.status = 'ready'; slot.data = null; if (document.getElementById('projection-view')) render(state); } });
+    return promise;
+  }
+
+  const num = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v).toLocaleString('es-MX') : '—');
+  const cr2 = (v) => (typeof v === 'number' && isFinite(v) ? `${(v * 100).toFixed(2)} %` : '—');
+  const sgn = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
+  const fv = (unit, v) => (typeof v !== 'number' || !isFinite(v) ? '—' : unit === 'money' ? money(v) : unit === 'pct' ? cr2(v) : num(v));
+  /** Delta o brecha: arriba el % (o puntos para el CR), abajo la diferencia absoluta. */
+  function fd(unit, d) {
+    if (!d || d.abs === null) return '—';
+    if (unit === 'pct') return `${sgn(d.abs)}${Math.abs(d.abs).toFixed(2)} pp`;
+    const abs = `${sgn(d.abs)}${unit === 'money' ? money(Math.abs(d.abs)) : num(Math.abs(d.abs))}`;
+    return d.rel === null ? abs : `${pct(d.rel)}<span class="cell-sub">${abs}</span>`;
+  }
+
+  function driversCard(state, res, esc) {
+    const D = FP.projectionDrivers, dr = state.proj.drv || { mix: 'even', newShare: null, channel: 'total' }, by = res.baseYear, ty = res.targetYear;
+    if (!state.proj.cust || state.proj.cust.key !== custKey(state)) custData(state);   // sin resultado vigente (o el libro cambió): se vuelve a leer
+    const cst = state.proj.cust, ready = Boolean(cst && cst.status === 'ready');
+    const d = D.build(res, { mix: dr.mix, newShare: dr.newShare, cust: ready ? cst.data : null });
+    if (!d.hasData) return '';
+    const notes = ready ? d.notes : ['Calculando pacientes desde el libro de clientes…'];
+    const sel = dr.channel === 'total' || d.rows.some((r) => r.id === dr.channel) ? dr.channel : 'total';
+    const row = sel === 'total' ? d.total : d.rows.find((r) => r.id === sel);
+    const order = ['sessions', 'aov', 'cr', 'orders', 'newPatients', 'recPatients', 'revenue'];
+    const ms = order.map((k) => row.metrics.find((m) => m.key === k));
+    const body = ms.map((m) => { const dim = !m.available && m.base === null;
+      return `<tr${m.key === 'revenue' ? ' class="row--total"' : ''}><th scope="row">${esc(m.label)}${m.key === 'newPatients' || m.key === 'recPatients' ? '<span class="cell-sub">estimado</span>' : ''}</th>
+        <td class="num">${fv(m.unit, m.base)}</td><td class="num">${fv(m.unit, m.proj)}</td><td class="num">${fv(m.unit, m.meta)}</td>
+        <td class="num">${fd(m.unit, m.dProj)}</td><td class="num">${fd(m.unit, m.dMeta)}</td><td class="num">${fd(m.unit, m.gap)}</td></tr>`; }).join('');
+    const chOpts = [['total', 'Total digital'], ...d.rows.map((r) => [r.id, r.label])].map(([k, l]) => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(l)}</option>`).join('');
+    const mixOpts = Object.entries(D.MIXES).map(([k, v]) => `<option value="${k}" ${k === d.mix ? 'selected' : ''}>${esc(v.label)}</option>`).join('');
+    const nw = typeof dr.newShare === 'number' ? (dr.newShare * 100).toFixed(1).replace(/\.0$/, '') : '';
+    const controls = `<div class="filters">
+        <div class="field"><label for="proj-dch" class="field__hint">Canal</label><select id="proj-dch" data-action="proj-drv-channel">${chOpts}</select></div>
+        <div class="field"><label for="proj-dmix" class="field__hint">Cómo se reparte el crecimiento</label><select id="proj-dmix" data-action="proj-drv-mix" aria-describedby="proj-dmix-h">${mixOpts}</select>
+          <span class="field__hint" id="proj-dmix-h">Es un supuesto para dimensionar, no un pronóstico. Sesiones × CR × ticket siempre suman la venta.</span></div>
+        <div class="field"><label for="proj-dnew" class="field__hint">% de pacientes nuevos en ${ty}</label>
+          <div class="field__inline"><input id="proj-dnew" type="number" inputmode="decimal" min="0" max="100" step="0.5" value="${nw}" placeholder="Como ${by}" data-action="proj-drv-new" aria-describedby="proj-dnew-h"><span aria-hidden="true">%</span></div>
+          <span class="field__hint" id="proj-dnew-h">Vacío = la mezcla de nuevos y recurrentes de ${by}.</span></div></div>`;
+    const noteHtml = notes.length ? `<div class="note note--warn" role="status"><ul>${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : '';
+    return card('pj-d', `Sesiones, ticket, CR, pedidos y pacientes: ${by} contra ${ty}`, `La meta y la proyección de venta traducidas a lo que tendría que pasar en cada motor. Delta = ${ty} contra ${by}; brecha = meta menos proyección. Sesiones y tráfico son lo mismo.`,
+      `${controls}<div class="table-wrap"><table class="table ds-table" aria-label="Metas de sesiones, ticket, conversión, pedidos y pacientes"><thead><tr><th scope="col">Métrica</th><th scope="col" class="num">Base ${by}</th><th scope="col" class="num">Proyección ${ty}</th><th scope="col" class="num">Meta ${ty}</th><th scope="col" class="num">Delta proyección contra ${by}</th><th scope="col" class="num">Delta meta contra ${by}</th><th scope="col" class="num">Brecha meta − proyección</th></tr></thead><tbody>${body}</tbody></table></div>
+        <p class="field__hint">Pacientes: «activos por mes» (un paciente que compra en 3 meses cuenta 3 veces; los nuevos son únicos). Recurrentes incluye reactivados. Se estiman con los pedidos y las dos razones observadas en tu libro de clientes de ${by}: pedidos por paciente y % de nuevos. Se mantienen constantes, salvo el % de nuevos si lo cambias.</p>${noteHtml}`);
+  }
+
   function render(state) {
     const esc = H().esc, el = $('projection-view'); if (!el) return;
     try { FP.app.pcalAutoCheck(); } catch (e) { /* sin calibración automática */ }
@@ -108,6 +171,7 @@
       return;
     }
     const ch = p.channel || 'total';
+    const isCustom = res.meta.kind === 'custom', metaName = isCustom ? 'Meta personalizada' : 'Meta propuesta', metaLow = isCustom ? 'meta personalizada' : 'meta propuesta';
     const gInput = `<div class="field"><label for="proj-g" class="field__hint">Crecimiento de la meta total</label>
         <div class="field__inline"><input id="proj-g" type="number" inputmode="decimal" min="0" max="200" step="0.5" value="${(p.growth * 100).toFixed(1).replace(/\.0$/, '')}" data-action="proj-growth" aria-describedby="proj-g-h"><span aria-hidden="true">%</span></div>
         <span class="field__hint" id="proj-g-h">Sobre el monto total de la base de ${by}. Por canal es un resultado, no un dato.</span></div>`;
@@ -117,18 +181,47 @@
         <div class="filters">${gInput}${chSel}</div>
         <div class="metric-grid metric-grid--4 projkpis">
           ${kpi(`Base ${by} (cierre estimado)`, money(res.base.total), `${res.channels.reduce((s, c) => s + c.nReal, 0)} meses reales y ${res.channels.reduce((s, c) => s + c.nPrior, 0)} del año anterior (canal × mes)`)}
-          ${kpi(`Meta propuesta ${ty}`, money(res.meta.total), `${pct(res.meta.growth)} sobre la base`, 'plan')}
+          ${kpi(`${metaName} ${ty}`, money(res.meta.total), `${pct(res.meta.growth)} sobre la base`, 'plan')}
           ${kpi(`Proyección ${ty}`, money(res.projection.total), `${pct(res.projection.growth)} con el ritmo de la ventana de cada canal`, 'forecast')}
           ${kpi('Brecha (meta − proyección)', `${res.gap.total >= 0 ? '+' : '−'}${money(Math.abs(res.gap.total))}`, res.gap.uplift === null ? '—' : res.gap.total > 0 ? `la meta pide ${pct(res.gap.uplift)} sobre lo proyectado` : res.gap.total < 0 ? `la proyección supera la meta en ${plain(-res.gap.uplift)}` : 'la meta y la proyección coinciden')}
         </div>
         <div class="projbtns btn-row"><button type="button" class="btn" data-action="proj-reset">Restablecer 16 % y participación de la base</button>
-          <button type="button" class="btn" data-action="proj-download-json">Descargar proyección (JSON)</button><button type="button" class="btn" data-action="proj-download-csv">Descargar reparto mensual (CSV)</button></div>
+          <button type="button" class="btn" data-action="proj-download-json">Descargar proyección (JSON)</button><button type="button" class="btn" data-action="proj-download-csv">Descargar reparto mensual (CSV)</button>
+          <button type="button" class="btn btn--primary" data-action="proj-download-xlsx">Descargar plan ${ty} (Excel)</button></div>
       </div></section>`;
+
+    // ---- meta personalizada: la cifra que te piden, junto a la propuesta ----
+    const customCard = (() => {
+      const mp = res.metas.proposed, mc = res.metas.custom, c = p.custom, usedC = res.metas.used === 'custom';
+      const amtVal = mc ? String(mc.total).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '', gVal = mc && mc.growth !== null ? (mc.growth * 100).toFixed(2) : '';
+      const fields = `<div class="filters projcustom__fields">
+          <div class="field"><label for="proj-ca" class="field__hint">Cifra de la meta ${ty} ($, total digital)</label>
+            <input id="proj-ca" type="text" inputmode="decimal" autocomplete="off" placeholder="Ej. 464,545,315" value="${esc(amtVal)}" data-action="proj-custom-amount" aria-describedby="proj-ca-h">
+            <span class="field__hint" id="proj-ca-h">En pesos; también acepta 464.5M. Vacío = sin meta personalizada.</span></div>
+          <div class="field"><label for="proj-cg" class="field__hint">Crecimiento sobre la base de ${by}</label>
+            <div class="field__inline"><input id="proj-cg" type="number" inputmode="decimal" min="-50" max="300" step="0.01" value="${esc(gVal)}" placeholder="Ej. 8" data-action="proj-custom-growth" aria-describedby="proj-cg-h"><span aria-hidden="true">%</span></div>
+            <span class="field__hint" id="proj-cg-h">${c && c.mode === 'growth' ? 'Escribiste el %; la cifra se calcula sobre la base y se mueve con ella.' : c ? 'Resultado de la cifra; si escribes aquí un %, la cifra se recalcula.' : 'O escribe el % y la app calcula la cifra.'}</span></div></div>`;
+      const radio = (v, label, sub, dis) => `<label class="projuse__opt${(v === 'custom') === usedC ? ' is-on' : ''}"><input type="radio" name="proj-use" value="${v}" data-action="proj-use" ${(v === 'custom') === usedC ? 'checked' : ''} ${dis ? 'disabled' : ''}><span><strong>${label}</strong><span class="cell-sub">${sub}</span></span></label>`;
+      const use = `<fieldset class="projuse"><legend class="field__hint">Meta que uso para la brecha, el reparto y las metas guardadas</legend>
+          ${radio('proposed', 'Meta propuesta', `${money(mp.total)} · ${pct(mp.growth)}`, false)}
+          ${radio('custom', 'Meta personalizada', mc ? `${money(mc.total)} · ${pct(mc.growth, 2)}` : 'escribe una cifra arriba', !mc)}</fieldset>`;
+      const g = (m) => (m.gap >= 0 ? '+' : '−') + money(Math.abs(m.gap));
+      const need = (m) => (m.uplift !== null && m.uplift > 0 ? `${pct(m.uplift)} de volumen` : 'ninguno: ya se alcanza');
+      const cmp = mc ? `<div class="table-wrap"><table class="table ds-table projcmp" aria-label="Meta propuesta contra meta personalizada"><thead><tr><th scope="col"></th><th scope="col" class="num${usedC ? '' : ' projcmp__on'}">Meta propuesta</th><th scope="col" class="num${usedC ? ' projcmp__on' : ''}">Meta personalizada</th></tr></thead><tbody>
+          <tr><th scope="row">Meta ${ty}</th><td class="num">${money(mp.total)}</td><td class="num">${money(mc.total)}</td></tr>
+          <tr><th scope="row">Crecimiento sobre la base</th><td class="num">${pct(mp.growth)}</td><td class="num">${pct(mc.growth, 2)}</td></tr>
+          <tr><th scope="row">Proyección ${ty} (tus datos)</th><td class="num">${money(res.projection.total)}</td><td class="num">${money(res.projection.total)}</td></tr>
+          <tr><th scope="row">Brecha (meta − proyección)</th><td class="num">${g(mp)}</td><td class="num">${g(mc)}</td></tr>
+          <tr><th scope="row">Qué pide sobre lo proyectado</th><td class="num">${need(mp)}</td><td class="num">${need(mc)}</td></tr></tbody></table></div>
+        <p class="field__hint">La proyección es la misma en las dos columnas: sale de tus datos (tendencia, peso y ritmo de cada canal). Solo cambia contra qué meta se mide.</p>` : '';
+      const clear = c ? '<div class="btn-row"><button type="button" class="btn" data-action="proj-custom-clear">Quitar la meta personalizada</button></div>' : '';
+      return card('pj-cu', 'Meta personalizada', `Si te piden una cifra exacta para ${ty}, escríbela aquí: la app dice cuánto crecimiento implica sobre la base y la compara con la proyección. La meta propuesta sigue disponible y tú eliges cuál usar.`, `${fields}${use}${cmp}${clear}`);
+    })();
 
     // ---- lectura en frases ----
     const lines = [];   // [etiqueta, tono, texto]: la etiqueta dice de qué clase de dato es la frase
     lines.push(['Base', 'na', `La base de ${by} es ${money(res.base.total)}: ${res.channels.reduce((s, c) => s + c.nReal, 0)} meses salen del real y ${res.channels.reduce((s, c) => s + c.nPrior, 0)} del mismo mes de ${by - 1} (canal × mes).`]);
-    lines.push(['Meta', 'info', `Meta propuesta: ${money(res.meta.total)} (${pct(res.meta.growth)}). Proyección con el ritmo reciente: ${money(res.projection.total)} (${pct(res.projection.growth)}).`]);
+    lines.push(['Meta', 'info', `${metaName}: ${money(res.meta.total)} (${pct(res.meta.growth)}). Proyección con el ritmo reciente: ${money(res.projection.total)} (${pct(res.projection.growth)}).`]);
     lines.push(res.gap.total > 0 ? ['Brecha', 'warning', `Para llegar a la meta faltarían ${money(res.gap.total)} sobre lo que se proyecta.`] : res.gap.total < 0 ? ['Brecha', 'ok', `La proyección ya supera la meta por ${money(-res.gap.total)}: la meta podría ser más ambiciosa.`] : ['Brecha', 'ok', 'La meta y la proyección coinciden.']);
     const reading = card('pj-r', 'Lectura', 'Frases calculadas de los datos, sin IA.', `<ul class="sghl">${lines.map(([lbl, tone, t]) => `<li class="sghl__item"><span class="sghl__tag">${H().pill(tone, lbl)}</span><span class="sghl__text">${esc(t)}</span></li>`).join('')}</ul>
       ${res.warnings.length ? `<div class="note note--warn" role="status"><strong>Revisa antes de usar estos números</strong><ul>${res.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
@@ -143,7 +236,7 @@
         <td class="num">${r.last2 ? `${pct(r.last2.yoy)}${r.capped ? `<span class="cell-sub">tope: se usa ${pct(r.projGrowth, 0)}</span>` : ''}<span class="cell-sub">${r.window && r.window !== 2 ? `últimos ${r.window} meses` : esc(r.last2.labels.join(' y '))}</span>` : '<span class="cell-sub">sin comparación</span>'}</td>
         <td class="num">${money(r.proj)}</td><td class="num">${r.gap >= 0 ? '+' : '−'}${money(Math.abs(r.gap))}</td></tr>`).join('');
     const tot = `<tr class="row--total"><th scope="row">Total digital</th><td class="num">${money(res.base.total)}</td><td class="num">${shareErr ? `<strong>${shareSum.toFixed(1)} %</strong>` : '100.0 %'}</td><td class="num">${money(res.meta.total)}</td><td class="num">${pct(res.meta.growth)}</td><td class="num">—</td><td class="num">${money(res.projection.total)}</td><td class="num">${res.gap.total >= 0 ? '+' : '−'}${money(Math.abs(res.gap.total))}</td></tr>`;
-    const byChannel = card('pj-c', 'Por canal', `La meta crece ${plain(res.growth)} sobre el total y se reparte por la participación que elijas (por defecto, la de la base). La proyección aplica a cada canal el ritmo de su ventana (${res.rows.map((r) => `${esc(r.label)}: ${r.window || 2} meses`).join(', ')}) contra ${by - 1}.`,
+    const byChannel = card('pj-c', 'Por canal', `${isCustom ? `La meta personalizada (${money(res.meta.total)}, ${pct(res.meta.growth)} sobre la base)` : `La meta crece ${plain(res.growth)} sobre el total`} y se reparte por la participación que elijas (por defecto, la de la base). La proyección aplica a cada canal el ritmo de su ventana (${res.rows.map((r) => `${esc(r.label)}: ${r.window || 2} meses`).join(', ')}) contra ${by - 1}.`,
       `<div class="table-wrap"><table class="table ds-table" aria-label="Meta y proyección por canal"><thead><tr><th scope="col">Canal</th><th scope="col" class="num">Base ${by}</th><th scope="col" class="num">Participación en la meta</th><th scope="col" class="num">Meta ${ty}</th><th scope="col" class="num">Crecimiento de la meta</th><th scope="col" class="num">Ritmo de la ventana</th><th scope="col" class="num">Proyección ${ty}</th><th scope="col" class="num">Brecha</th></tr></thead><tbody>${chRows}${tot}</tbody></table></div>
        ${shareErr ? `<div class="note note--error" role="alert"><strong>Las participaciones suman ${shareSum.toFixed(1)} %, no 100 %.</strong> Mientras no sumen 100 %, la meta se reparte según la base y no se pueden guardar las metas.</div>` : ''}
        ${p.shares ? '<p class="field__hint">Participaciones editadas por ti. «Restablecer» las vuelve a la base.</p>' : ''}`);
@@ -160,28 +253,45 @@
     const need = card('pj-n', 'Qué tendría que pasar para cerrar la brecha', 'Para cada canal con brecha: cuánto tendría que subir, por separado, el volumen, el CR o el AOV sobre lo proyectado (los otros dos sin cambio). Es aritmética, no un plan: lo realista suele ser una combinación.',
       needRows ? `<div class="table-wrap"><table class="table ds-table" aria-label="Qué tendría que pasar"><thead><tr><th scope="col">Canal</th><th scope="col" class="num">Volumen (tráfico o contactos)</th><th scope="col" class="num">CR</th><th scope="col" class="num">AOV</th></tr></thead><tbody>${needRows}</tbody></table></div>` : '<p>Ningún canal tiene brecha: la proyección ya alcanza la meta.</p>');
 
-    // ---- reparto mensual ----
-    const mrows = res.monthly.map((m) => { const v = ch === 'total' ? m.total : m.byChannel[ch]; const src = ch === 'total' ? null : SRC[v.source];
-      return `<tr><th scope="row">${esc(m.label)}</th><td class="num">${money(v.base)}${src && v.source !== 'real' ? `<span class="cell-sub">${esc(src[1])}</span>` : ''}</td><td class="num">${money(v.meta)}</td><td class="num">${money(v.proj)}</td></tr>`; }).join('');
-    const mt = ch === 'total' ? res.monthly.reduce((s, m) => ({ b: s.b + m.total.base, m: s.m + m.total.meta, p: s.p + m.total.proj }), { b: 0, m: 0, p: 0 }) : res.monthly.reduce((s, m) => ({ b: s.b + m.byChannel[ch].base, m: s.m + m.byChannel[ch].meta, p: s.p + m.byChannel[ch].proj }), { b: 0, m: 0, p: 0 });
-    const monthly = card('pj-m', 'Reparto mensual de referencia', `Reparte la meta y la proyección con la forma de los meses de la base. Es una referencia: el plan diario lo genera Planear con su propia estacionalidad cuando guardes las metas de ${ty}.`,
-      `<div class="table-wrap"><table class="table ds-table" aria-label="Reparto mensual"><thead><tr><th scope="col">Mes</th><th scope="col" class="num">Base ${by}</th><th scope="col" class="num">Meta ${ty}</th><th scope="col" class="num">Proyección ${ty}</th></tr></thead><tbody>${mrows}<tr class="row--total"><th scope="row">Año</th><td class="num">${money(mt.b)}</td><td class="num">${money(mt.m)}</td><td class="num">${money(mt.p)}</td></tr></tbody></table></div>`);
+    // ---- reparto mensual: forma de los meses de la meta (como hoy o versión 2) ----
+    const sh = res.shape || { mode: 'v1', q4Cap: null, smooth: 0, q4: {} }, v2 = sh.mode === 'v2', ps = p.shape || { q4Cap: 0.3, smooth: 0.4 };
+    const q4t = (v) => (typeof v === 'number' ? plain(v, 1) : '—');
+    const shapeOpt = (v, label, sub) => `<label class="projuse__opt${(v === 'v2') === v2 ? ' is-on' : ''}"><input type="radio" name="proj-shape" value="${v}" data-action="proj-shape" ${(v === 'v2') === v2 ? 'checked' : ''}><span><strong>${label}</strong><span class="cell-sub">${sub}</span></span></label>`;
+    const shapeCard = `<fieldset class="projuse"><legend class="field__hint">Forma de los 12 meses de la meta (la meta total y la proyección no cambian)</legend>
+        ${shapeOpt('v1', 'Como hoy', `forma de la base de ${by} · 4.º trimestre ${q4t(sh.q4.v1)} del año`)}
+        ${shapeOpt('v2', 'Versión 2', `suavizada y con tope al 4.º trimestre · ${q4t(sh.q4.v2)} del año`)}</fieldset>
+      <div class="filters projshape__fields">
+        <div class="field"><label for="proj-sq" class="field__hint">Peso máximo del 4.º trimestre (oct–dic), % del año</label>
+          <div class="field__inline"><input id="proj-sq" type="number" inputmode="decimal" min="10" max="60" step="0.5" value="${(ps.q4Cap * 100).toFixed(1).replace(/\.0$/, '')}" data-action="proj-shape-q4" aria-describedby="proj-sq-h"><span aria-hidden="true">%</span></div>
+          <span class="field__hint" id="proj-sq-h">Hoy pesa ${q4t(sh.q4.base)} en la base de ${by}. Si pesa menos que el tope, no se toca.</span></div>
+        <div class="field"><label for="proj-ss" class="field__hint">Suavizado general de los meses</label>
+          <div class="field__inline"><input id="proj-ss" type="number" inputmode="decimal" min="0" max="100" step="5" value="${Math.round(ps.smooth * 100)}" data-action="proj-shape-smooth" aria-describedby="proj-ss-h"><span aria-hidden="true">%</span></div>
+          <span class="field__hint" id="proj-ss-h">0 % = la forma de la base; 100 % = todos los meses parejos según sus días.</span></div></div>`;
+    const MON = res.monthly, vOf = (m) => (ch === 'total' ? m.total : m.byChannel[ch]);
+    const low = MON.filter((m) => { const v = vOf(m); return v.base > 0 && v.metaV2 < v.base; }).map((m) => m.label);
+    const lowNote = v2 && low.length ? `<p class="note note--warn" role="status">Con esta forma, ${low.join(', ')} quedan con una meta por debajo de lo vendido en ${by} (${ch === 'total' ? 'total digital' : esc((res.rows.find((r) => r.id === ch) || {}).label || '')}). Es lo que sale de bajar el peso del 4.º trimestre con una meta total fija: sube los otros meses y baja esos. Si no es lo que buscas, sube el tope o baja el suavizado.</p>` : '';
+    const mrows = MON.map((m) => { const v = vOf(m), src = ch === 'total' ? null : SRC[v.source], g = v.base > 0 ? v.meta / v.base - 1 : null;
+      return `<tr><th scope="row">${esc(m.label)}</th><td class="num">${money(v.base)}${src && v.source !== 'real' ? `<span class="cell-sub">${esc(src[1])}</span>` : ''}</td>${v2 ? `<td class="num">${money(v.metaV1)}</td>` : ''}<td class="num">${money(v.meta)}</td>${v2 ? `<td class="num">${pct(g)}</td>` : ''}<td class="num">${money(v.proj)}</td></tr>`; }).join('');
+    const mt = MON.reduce((s, m) => { const v = vOf(m); return { b: s.b + v.base, m: s.m + v.meta, m1: s.m1 + v.metaV1, p: s.p + v.proj }; }, { b: 0, m: 0, m1: 0, p: 0 });
+    const monthly = card('pj-m', 'Reparto mensual de referencia', `Reparte la meta y la proyección con la forma de los meses de la base${v2 ? '; la meta usa la versión 2' : ''}. Es una referencia: el plan diario lo genera Planear con su propia estacionalidad cuando guardes las metas de ${ty}. El Excel trae las dos versiones.`,
+      `${shapeCard}${lowNote}<div class="table-wrap"><table class="table ds-table" aria-label="Reparto mensual"><thead><tr><th scope="col">Mes</th><th scope="col" class="num">Base ${by}</th>${v2 ? `<th scope="col" class="num">Meta ${ty} como hoy</th>` : ''}<th scope="col" class="num">Meta ${ty}${v2 ? ' versión 2' : ''}</th>${v2 ? `<th scope="col" class="num">Meta contra la base</th>` : ''}<th scope="col" class="num">Proyección ${ty}</th></tr></thead><tbody>${mrows}<tr class="row--total"><th scope="row">Año</th><td class="num">${money(mt.b)}</td>${v2 ? `<td class="num">${money(mt.m1)}</td>` : ''}<td class="num">${money(mt.m)}</td>${v2 ? `<td class="num">${pct(mt.b > 0 ? mt.m / mt.b - 1 : null)}</td>` : ''}<td class="num">${money(mt.p)}</td></tr></tbody></table></div>`);
 
     // ---- sensibilidad ----
-    const srows = res.sensitivity.map((s) => `<tr${s.current ? ' class="row--current"' : ''}><th scope="row">${plain(s.growth, 1)}${s.current ? ' <span class="cell-sub">el que usas</span>' : ''}</th><td class="num">${money(s.meta)}</td><td class="num">${s.gap >= 0 ? '+' : '−'}${money(Math.abs(s.gap))}</td><td class="num">${pct(s.uplift)}</td></tr>`).join('');
-    const sens = card('pj-s', 'Si el crecimiento fuera otro', 'La misma base con distintos crecimientos de la meta total, contra la misma proyección.',
+    const srows = res.sensitivity.map((s) => `<tr${s.current ? ' class="row--current"' : ''}><th scope="row">${plain(s.growth, s.custom ? 2 : 1)}${s.current ? ` <span class="cell-sub">${s.custom ? 'tu meta personalizada' : 'el que usas'}</span>` : ''}</th><td class="num">${money(s.meta)}</td><td class="num">${s.gap >= 0 ? '+' : '−'}${money(Math.abs(s.gap))}</td><td class="num">${pct(s.uplift)}</td></tr>`).join('');
+    const sens = card('pj-s', 'Si el crecimiento fuera otro', `La misma base con distintos crecimientos de la meta total, contra la misma proyección.${isCustom ? ' La fila marcada es tu meta personalizada.' : ''}`,
       `<div class="table-wrap"><table class="table ds-table" aria-label="Sensibilidad al crecimiento"><thead><tr><th scope="col">Crecimiento de la meta</th><th scope="col" class="num">Meta ${ty}</th><th scope="col" class="num">Brecha contra la proyección</th><th scope="col" class="num">La meta pide sobre lo proyectado</th></tr></thead><tbody>${srows}</tbody></table></div>`);
 
     // ---- guardar como metas ----
     const saved = state.proj.savedAt ? `<p class="note note--ok" role="status">Metas de ${ty} guardadas (${money(state.proj.savedTotal)}). Ábrelas en Planear con el botón de abajo.</p>` : '';
-    const save = card('pj-g', `Usar la meta como metas de ${ty}`, `Guarda la venta meta total y por canal de ${ty} en Planear → Metas, sin tocar las metas de ${by}. Después genera el plan mensual y diario de ${ty} con el motor de Planear (estacionalidad, festivos y eventos).`,
-      `${saved}<div class="btn-row"><button type="button" class="btn btn--primary" data-action="proj-save-targets" ${shareErr ? 'disabled' : ''}>Guardar metas de ${ty} (${money(res.meta.total)})</button>
+    const save = card('pj-g', `Usar la meta como metas de ${ty}`, `Guarda la ${metaLow} (la que tienes en uso): venta meta total y por canal de ${ty} en Planear → Metas, sin tocar las metas de ${by}. Después genera el plan mensual y diario de ${ty} con el motor de Planear (estacionalidad, festivos y eventos).`,
+      `${saved}<div class="btn-row"><button type="button" class="btn btn--primary" data-action="proj-save-targets" ${shareErr ? 'disabled' : ''}>Guardar metas de ${ty} (${isCustom ? 'personalizada ' : ''}${money(res.meta.total)})</button>
         <button type="button" class="btn" data-action="proj-open-plan">Ver metas de ${ty} en Planear</button></div>
        <p class="field__hint">Guardar reemplaza las metas de ${ty} que ya tengas escritas; la app te pide confirmar si existen.</p>`);
 
     let calCard = ''; try { calCard = calibrationCard(state, res); } catch (e) { calCard = ''; }
-    el.innerHTML = top + reading + byChannel + calCard + baseCard + need + monthly + sens + save;
+    let drvCard = ''; try { drvCard = driversCard(state, res, esc); } catch (e) { drvCard = ''; }
+    el.innerHTML = top + customCard + reading + byChannel + calCard + baseCard + drvCard + need + monthly + sens + save;
   }
 
-  FP.projectionView = { render, compute };
+  FP.projectionView = { render, compute, custData };
 })(typeof window !== 'undefined' ? window : globalThis);

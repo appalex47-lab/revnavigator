@@ -1031,6 +1031,18 @@ main.app-main[tabindex="-1"]:focus { outline: none; }
 .projchip--missing { background: var(--ds-danger-soft); color: var(--ds-danger); }
 .row--total th, .row--total td { font-weight: 700; border-top: 2px solid var(--ds-border-strong); }
 .row--current th, .row--current td { background: var(--ds-accent-soft, var(--ds-info-soft)); }
+/* Meta personalizada: cifra + %, selector de la meta en uso y comparación con la propuesta */
+.projcustom__fields .field:first-child input { width: 100%; max-width: 240px; }
+.projuse { border: 0; margin: 0; padding: 0; display: grid; gap: var(--ds-s2); min-width: 0; }
+.projuse legend { padding: 0; margin-bottom: var(--ds-s1); }
+.projuse__opt { display: flex; align-items: flex-start; gap: var(--ds-s3); min-height: 44px; padding: var(--ds-s2) var(--ds-s3); border: 1px solid var(--ds-border); border-radius: var(--ds-r-md, 8px); background: var(--ds-surface); cursor: pointer; }
+.projuse__opt.is-on { border-color: var(--ds-accent); background: var(--ds-accent-soft); }
+.projuse__opt input { margin-top: 3px; flex: none; }
+.projuse__opt > span { display: grid; min-width: 0; }
+.projuse__opt input:disabled + span { color: var(--ds-text-muted); }
+.projshape__fields { max-width: 640px; }
+.projcmp th.projcmp__on, .projcmp td:has(+ .projcmp__on) { color: var(--ds-accent); }
+.projcmp thead th.projcmp__on { border-bottom: 2px solid var(--ds-accent); }
 #projection-view, #projection-view > section { min-width: 0; max-width: 100%; }
 @media (max-width: 1100px) { .metric-grid.projkpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .metric-grid.projkpis { grid-template-columns: minmax(0, 1fr); } }

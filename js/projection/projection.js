@@ -8,6 +8,8 @@
  *  - La META (objetivo) crece sobre el monto TOTAL: meta = base total × (1 + g). Se reparte por canal según su participación
  *    (por defecto, la de la base; editable). El crecimiento por canal es un resultado, no un dato de entrada.
  *  - La PROYECCIÓN (lo que esperamos) aplica a cada canal el ritmo de su ventana (por defecto los últimos 2 meses cerrados; la calibración puede elegir 3, 6 o 12) contra los mismos meses del año anterior.
+ *  - La META PERSONALIZADA es opcional: una cifra exacta que te piden (o un % exacto sobre la base). Convive con la propuesta: tú eliges cuál usas
+ *    («use»). La proyección sigue saliendo de los datos y no cambia; solo cambia contra qué meta se mide la brecha y qué meta se reparte/guarda.
  *  - La BRECHA es meta − proyección; «qué tendría que pasar» dice cuánto subiría, por separado, el volumen, el CR o el AOV para cerrarla.
  * Una proyección es una estimación con reglas, no un pronóstico estadístico: depende de que el ritmo reciente se mantenga.
  */
@@ -23,6 +25,23 @@
   const ymKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const monthEnd = (y, m) => `${ymKey(y, m)}-${String(daysIn(y, m)).padStart(2, '0')}`;
   const cellValue = (c) => (c && (c.source === 'observed' || c.source === 'calculated') && fin(c.value) ? c.value : null);
+
+  /** Lee una cifra escrita a mano: «464,545,315», «464.545.315», «$464 545 315», «464.5M», «464 millones». Devuelve pesos enteros (> 0) o null. */
+  function parseAmount(text) {
+    if (typeof text === 'number') return fin(text) && text > 0 ? Math.round(text) : null;
+    let s = String(text === undefined || text === null ? '' : text).trim().toLowerCase().replace(/[$\s]/g, '').replace(/mxn|pesos?|m\.n\./g, '');
+    if (!s) return null;
+    let mult = 1; const mm = s.match(/^(.*?)(millones|millon|mdp|mm|m)$/);
+    if (mm) { mult = 1e6; s = mm[1]; }
+    if (!/^\d[\d.,]*$/.test(s)) return null;
+    let n;
+    if (mult > 1) n = Number(s.replace(',', '.'));                                  // «464.5M» o «464,5M»: el separador es decimal
+    else if (/^\d{1,3}(\.\d{3})+$/.test(s)) n = Number(s.replace(/\./g, ''));     // «464.545.315»: puntos de miles
+    else if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(s)) n = Number(s.replace(/,/g, '')); // «464,545,315»
+    else n = Number(s.replace(',', '.'));
+    n = n * mult;
+    return fin(n) && n >= 1 ? Math.round(n) : null;
+  }
 
   /**
    * Agrega venta, pedidos y volumen por canal y mes (histórico + venta real; la venta real manda sobre el histórico).
@@ -84,7 +103,7 @@
       } else { nMissing++; note = `sin dato de ${baseYear} ni de ${baseYear - 1}`; }
       const v = pick ? pick.revenue : 0;
       rev += v; if (pick) { ord += pick.orders; trf += pick.traffic; }
-      months.push({ month: m, key: ymKey(baseYear, m), label: MONTHS[m - 1], revenue: v, source: src, note, coverage: cur.coverage });
+      months.push({ month: m, key: ymKey(baseYear, m), label: MONTHS[m - 1], revenue: v, orders: pick ? pick.orders : 0, traffic: pick ? pick.traffic : 0, source: src, note, coverage: cur.coverage });
     }
     // últimos 2 meses cerrados del año base contra los mismos meses del año anterior
     const closed = months.filter((x) => x.source === 'real').slice(-2);
@@ -117,9 +136,37 @@
   }
 
   /**
+   * Forma «versión 2» de los 12 meses de la meta (solo la meta; la proyección no cambia).
+   *  1) Suavizado `smooth` (0 a 1): mezcla la forma de la base con una forma pareja (peso de cada mes = sus días del año objetivo).
+   *     0 = igual que la base, 1 = totalmente pareja.
+   *  2) Tope `q4Cap` (fracción del año, p. ej. 0.30) para octubre-diciembre: si el 4.º trimestre pesa más, se baja a ese tope
+   *     y lo que sobra se reparte en los otros 9 meses en proporción a su peso. Si ya pesa menos, no se toca.
+   * Devuelve pesos que suman 1. Pesos de entrada inválidos (suma 0) → forma pareja.
+   */
+  function shapeV2(weights, { q4Cap = null, smooth = 0, year = 2027 } = {}) {
+    const sum = weights.reduce((a, b) => a + (b > 0 ? b : 0), 0);
+    const flat = Array.from({ length: 12 }, (_, i) => daysIn(year, i + 1)); const fs = flat.reduce((a, b) => a + b, 0);
+    const base = sum > 0 ? weights.map((x) => (x > 0 ? x : 0) / sum) : flat.map((x) => x / fs);
+    const sm = fin(smooth) ? Math.min(1, Math.max(0, smooth)) : 0;
+    let w = base.map((x, i) => (1 - sm) * x + sm * (flat[i] / fs));
+    if (fin(q4Cap) && q4Cap > 0 && q4Cap < 1) {
+      const q4 = w[9] + w[10] + w[11];
+      if (q4 > q4Cap) {
+        const rest = 1 - q4, k4 = q4Cap / q4, kr = rest > 0 ? (1 - q4Cap) / rest : 0;
+        w = w.map((x, i) => (i >= 9 ? x * k4 : rest > 0 ? x * kr : (1 - q4Cap) / 9));
+      }
+    }
+    return w;
+  }
+  const q4Of = (w) => { const s = w.reduce((a, b) => a + b, 0); return s > 0 ? (w[9] + w[10] + w[11]) / s : null; };
+
+  /**
    * @param {object} store
    * @param {{ baseYear:number, growth:number, shares?:object|null, today?:string, forecastRun?:object|null, calibration?:object|null }} o
    *   `calibration` = { windows:{canal:2|3|6|12}, shareMethod, shapeMethod } (ver projectionCalibration); sin él, la regla original.
+   *   `custom` = { amount } (cifra exacta) o { growth } (% exacto sobre la base) y `use` = 'proposed' | 'custom' (por defecto 'proposed'):
+   *   sin `custom`, o con use ≠ 'custom', todo sale idéntico a antes.
+   *   `shape` = { mode:'v1'|'v2', q4Cap, smooth }: forma de los 12 meses de la META (v1 = la de hoy, por defecto; v2 = suavizada y con tope al 4.º trimestre). Cada mes trae `meta` (la versión en uso), `metaV1` y `metaV2`.
    */
   function build(store, o) {
     const baseYear = o.baseYear, targetYear = baseYear + 1, g = o.growth;
@@ -151,7 +198,11 @@
       const sum = arr.reduce((a, b) => a + (b || 0), 0);
       if (arr.every((v) => v !== null) && Math.abs(sum - 100) < 0.05) { weights = arr; sharesCustom = true; }
     }
-    const metaTotal = Math.round(baseTotal * (1 + g));
+    const proposedTotal = Math.round(baseTotal * (1 + g));
+    const cu = o.custom || null; let customTotal = null;
+    if (cu) { const a = cu.amount !== undefined && cu.amount !== null && cu.amount !== '' ? parseAmount(cu.amount) : (fin(cu.growth) ? Math.round(baseTotal * (1 + cu.growth)) : null); customTotal = a && a > 0 ? a : null; }
+    const useCustom = o.use === 'custom' && customTotal !== null;
+    const metaTotal = useCustom ? customTotal : proposedTotal;      // la meta en uso: la que se reparte, se compara y se guarda
     const metaCh = split(metaTotal, weights);
 
     // ---- proyección: ritmo de los últimos 2 meses cerrados, por canal ----
@@ -198,17 +249,35 @@
       const r = PC.shapeWeights(cal.shapeMethod, [baseW, yearOf(baseYear - 1), yearOf(baseYear - 2)]);
       shapeUsed[c.id] = r.used; return r.weights;
     });
-    const metaM = chans.map((c, i) => split(metaCh[i], wts[i]));
+    const sh = o.shape || null;
+    const v2On = Boolean(sh && sh.mode === 'v2');
+    const shape = { mode: v2On ? 'v2' : 'v1', q4Cap: sh && fin(sh.q4Cap) ? sh.q4Cap : null, smooth: sh && fin(sh.smooth) ? Math.min(1, Math.max(0, sh.smooth)) : 0 };
+    const wV2 = wts.map((w) => shapeV2(w, { q4Cap: shape.q4Cap, smooth: shape.smooth, year: targetYear }));
+    const metaV1 = chans.map((c, i) => split(metaCh[i], wts[i]));
+    const metaV2 = chans.map((c, i) => split(metaCh[i], wV2[i]));
+    const metaM = v2On ? metaV2 : metaV1;
     const projM = chans.map((c, i) => split(projCh[i].amount, wts[i]));
     for (let m = 0; m < 12; m++) {
       const row = { month: m + 1, label: MONTHS[m], byChannel: {} };
-      chans.forEach((c, i) => { row.byChannel[c.id] = { base: c.months[m].revenue, source: c.months[m].source, meta: metaM[i][m], proj: projM[i][m] }; });
-      row.total = { base: chans.reduce((s, c) => s + c.months[m].revenue, 0), meta: chans.reduce((s, c, i) => s + metaM[i][m], 0), proj: chans.reduce((s, c, i) => s + projM[i][m], 0) };
+      chans.forEach((c, i) => { row.byChannel[c.id] = { base: c.months[m].revenue, source: c.months[m].source, orders: c.months[m].orders, traffic: c.months[m].traffic, meta: metaM[i][m], metaV1: metaV1[i][m], metaV2: metaV2[i][m], proj: projM[i][m] }; });
+      const sumOf = (f) => chans.reduce((s, c, i) => s + f(c, i), 0);
+      row.total = { base: sumOf((c) => c.months[m].revenue), meta: sumOf((c, i) => metaM[i][m]), metaV1: sumOf((c, i) => metaV1[i][m]), metaV2: sumOf((c, i) => metaV2[i][m]), proj: sumOf((c, i) => projM[i][m]) };
       monthly.push(row);
     }
+    // peso del 4.º trimestre (oct-dic) del total en cada versión, y en la base
+    const q4Sum = (f) => { const t = monthly.reduce((a, r) => a + f(r), 0); return t > 0 ? (f(monthly[9]) + f(monthly[10]) + f(monthly[11])) / t : null; };
+    shape.q4 = { base: q4Sum((r) => r.total.base), v1: q4Sum((r) => r.total.metaV1), v2: q4Sum((r) => r.total.metaV2) };
+    shape.q4Channels = Object.fromEntries(chans.map((c, i) => [c.id, { v1: q4Of(metaV1[i]), v2: q4Of(metaV2[i]) }]));
     // ---- sensibilidad al crecimiento ----
     const gs = [...new Set([0.1, 0.12, 0.16, 0.2, Math.round(g * 1000) / 1000])].sort((a, b) => a - b);
-    const sensitivity = gs.map((x) => { const meta = Math.round(baseTotal * (1 + x)); return { growth: x, meta, gap: meta - projTotal, uplift: projTotal > 0 ? meta / projTotal - 1 : null, current: Math.abs(x - g) < 1e-9 }; });
+    const sensitivity = gs.map((x) => { const meta = Math.round(baseTotal * (1 + x)); return { growth: x, meta, gap: meta - projTotal, uplift: projTotal > 0 ? meta / projTotal - 1 : null, current: !useCustom && Math.abs(x - g) < 1e-9 }; });
+    if (useCustom && baseTotal > 0) {   // con la meta personalizada, su fila exacta es «la que usas»
+      sensitivity.push({ growth: customTotal / baseTotal - 1, meta: customTotal, gap: customTotal - projTotal, uplift: projTotal > 0 ? customTotal / projTotal - 1 : null, current: true, custom: true });
+      sensitivity.sort((a, b) => a.growth - b.growth);
+    }
+    // ---- las dos metas lado a lado (la propuesta siempre; la personalizada solo si hay cifra) ----
+    const mk = (total) => ({ total, growth: baseTotal > 0 ? total / baseTotal - 1 : null, gap: total - projTotal, uplift: projTotal > 0 ? total / projTotal - 1 : null });
+    const metas = { proposed: mk(proposedTotal), custom: customTotal !== null ? mk(customTotal) : null, used: useCustom ? 'custom' : 'proposed' };
 
     // ---- reparto sugerido (solo sugerencia: la meta se reparte como tú decidas) ----
     let suggestedShares = null;
@@ -217,16 +286,16 @@
 
     return { baseYear, targetYear, growth: g, today, hasData: true, sharesCustom, suggestedShares, calibration: calInfo,
       base: { total: baseTotal, channels: chans },
-      meta: { total: metaTotal, growth: baseTotal > 0 ? metaTotal / baseTotal - 1 : null },
+      meta: { total: metaTotal, growth: baseTotal > 0 ? metaTotal / baseTotal - 1 : null, kind: useCustom ? 'custom' : 'proposed' }, metas,
       projection: { total: projTotal, growth: baseTotal > 0 ? projTotal / baseTotal - 1 : null },
       gap: { total: metaTotal - projTotal, uplift: upTotal },
-      rows, monthly, sensitivity, forecastClose, notes, warnings, channels: chans };
+      rows, monthly, shape, sensitivity, forecastClose, notes, warnings, channels: chans };
   }
 
   /** Export de la proyección (JSON) con sus supuestos y notas. */
   function toExport(res, { app = 'RevNavigator', version = '' } = {}) {
     if (!res || !res.hasData) return { app, version, empty: true };
-    return { app, version, kind: 'projection', baseYear: res.baseYear, targetYear: res.targetYear, assumptions: { growthOnTotalTarget: res.growth, minCoverage: MIN_COVERAGE, sharesCustom: res.sharesCustom,
+    return { app, version, kind: 'projection', baseYear: res.baseYear, targetYear: res.targetYear, assumptions: { growthOnTotalTarget: res.growth, metaUsed: res.meta.kind || 'proposed', metaProposed: res.metas ? res.metas.proposed.total : null, metaCustom: res.metas && res.metas.custom ? res.metas.custom.total : null, minCoverage: MIN_COVERAGE, sharesCustom: res.sharesCustom,
         baseRule: `meses cerrados de ${res.baseYear}; los que faltan, del mismo mes de ${res.baseYear - 1}`, projectionRule: 'ritmo de la ventana de cada canal (meses cerrados) contra los mismos meses del año anterior', calibration: res.calibration ? { applied: res.calibration.applied, windows: res.calibration.params.windows, shareMethod: res.calibration.params.shareMethod, shapeMethod: res.calibration.params.shapeMethod } : null },
       generatedFor: res.today, base: res.base.total, meta: res.meta.total, projection: res.projection.total, gap: res.gap.total,
       byChannel: res.rows.map((r) => ({ channel: r.id, base: r.base, meta: r.meta, metaGrowth: r.metaGrowth, projection: r.proj, projectionGrowth: r.projGrowth, gap: r.gap, last2Months: r.last2, requiredUplift: r.needs })),
@@ -242,5 +311,5 @@
     return out.join('\n') + '\n';
   }
 
-  FP.projection = { build, collect, series, toExport, toCsv, MIN_COVERAGE, MONTHS };
+  FP.projection = { build, collect, series, toExport, toCsv, parseAmount, shapeV2, MIN_COVERAGE, MONTHS };
 })(typeof window !== 'undefined' ? window : globalThis);

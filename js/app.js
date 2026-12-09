@@ -43,7 +43,7 @@
     cu: { status: 'idle', key: null, result: null, info: null, opts: { reactivationDays: 180, warmupDays: 180, channel: 'total' } },   // «Clientes y LTV»   // «Qué cambió desde ayer»
     stTab: 'herramienta',   // pestaña activa de Configuración (cuenta, ia, datos, herramienta, negocio)
     qFilters: { section: 'all', rule: 'all', file: 'all', page: 1 },   // filtros y página del consolidado de cuarentena
-    proj: { growth: 0.16, shares: null, channel: 'total', savedAt: null, savedTotal: null },   // Proyección del próximo año (en esta sesión)   // instantánea de los lotes de Productos para Calidad de datos (ver refreshProductQuality)
+    proj: { growth: 0.16, shares: null, channel: 'total', savedAt: null, savedTotal: null, custom: null, use: 'proposed', shape: { mode: 'v1', q4Cap: 0.30, smooth: 0.40 }, drv: { mix: 'even', newShare: null, channel: 'total' }, cust: null },   // Proyección del próximo año (en esta sesión)   // instantánea de los lotes de Productos para Calidad de datos (ver refreshProductQuality)
     view: 'resumen',
     year: C.defaultYear,
     // Fase 0
@@ -708,6 +708,8 @@
   }
   /** Parámetros en uso (los de la calibración guardada o la regla inicial). */
   function projParams() { return PCAL().paramsOf(state.pcal && state.pcal.saved, pcalIds()); }
+  /** Meta personalizada de la proyección para el motor: { amount } (cifra exacta) o { growth } (% exacto); null si no hay. */
+  function projCustom() { const c = state.proj && state.proj.custom; return c ? (c.mode === 'growth' ? { growth: c.growth } : { amount: c.amount }) : null; }
   /** Backtest sobre los meses cerrados; se guarda en caché mientras no cambien los datos ni el día. */
   function pcalAnalysis() {
     const today = FP.calendar.toISODate(new Date());
@@ -1427,7 +1429,7 @@
       customers = { result: res, scopeLabel: o.filter ? `Selección: ${FP.productFilter.describe(o.filter)}${ch === 'total' ? '' : ` · Canal ${FP.analysisContext.channelLabel(ch)}`}` : (ch === 'total' ? 'Toda la empresa' : `Canal ${FP.analysisContext.channelLabel(ch)}`) };
     } catch (e) { /* sin libro de clientes la página se omite */ }
     let profiles = null; try { profiles = ensureProfiles(); } catch (e) { /* sin historia */ }
-    let projection = null; try { projection = FP.projection.build(state.store, { baseYear: state.year, growth: state.proj.growth, shares: state.proj.shares, forecastRun: run, calibration: projParams() }); } catch (e) { /* sin proyección */ }
+    let projection = null; try { projection = FP.projection.build(state.store, { baseYear: state.year, growth: state.proj.growth, shares: state.proj.shares, custom: projCustom(), use: state.proj.use, shape: state.proj.shape, forecastRun: run, calibration: projParams() }); } catch (e) { /* sin proyección */ }
     const an = state.an, pa = state.pa;
     const desc = (f) => (FP.productFilter && f ? FP.productFilter.describe(FP.productFilter.active(f)) : '');
     const rpLabel = (() => { if (!rpF) return ''; let f = rpF; try { if (f.branch) { const b = (FP.productStore.geoOptions({}).branches || []).find((x) => x.code === f.branch); if (b && b.name) f = { ...f, branch: b.name }; } } catch (e) { /* se deja el código */ } return FP.productFilter.describe(f); })();
@@ -4644,6 +4646,52 @@
       state.proj.shares[el.dataset.channel] = v; state.proj.savedAt = null; render();
     },
     'proj-channel'(el) { state.proj.channel = el.value; render(); },
+    /* ----- Meta personalizada: la cifra exacta que te piden (o un % exacto); la propuesta sigue ahí y tú eliges cuál usas ----- */
+    'proj-custom-amount'(el) {
+      const raw = String(el.value || '').trim();
+      if (raw === '') { state.proj.custom = null; state.proj.use = 'proposed'; state.proj.savedAt = null; render(); return; }
+      const v = FP.projection.parseAmount(raw);
+      if (v === null) { FP.ui.toast('No pude leer la cifra. Escríbela en pesos, por ejemplo 464,545,315 o 464.5M.'); render(); return; }
+      state.proj.custom = { mode: 'amount', amount: v, growth: null }; state.proj.use = 'custom'; state.proj.savedAt = null; render();   // al escribir una cifra, pasa a usarse; «Meta propuesta» la regresa
+    },
+    'proj-custom-growth'(el) {
+      const raw = String(el.value || '').trim().replace(',', '.'), v = Number(raw);
+      if (raw === '' || !isFinite(v) || v < -50 || v > 300) { FP.ui.toast('El crecimiento de la meta personalizada debe estar entre −50 y 300 %.'); render(); return; }
+      state.proj.custom = { mode: 'growth', amount: null, growth: v / 100 }; state.proj.use = 'custom'; state.proj.savedAt = null; render();
+    },
+    'proj-use'(el) {
+      const v = el.value === 'custom' ? 'custom' : 'proposed';
+      if (v === 'custom' && !state.proj.custom) { FP.ui.toast('Primero escribe la cifra o el % de la meta personalizada.'); render(); return; }
+      state.proj.use = v; state.proj.savedAt = null; render();
+    },
+    /** Forma de los 12 meses de la META: «Como hoy» o «Versión 2» (suavizada y con tope al 4.º trimestre). No cambia la meta total ni la proyección. */
+    'proj-shape'(el) { const sh = state.proj.shape; sh.mode = el.value === 'v2' ? 'v2' : 'v1'; state.proj.savedAt = null; render(); },
+    'proj-shape-q4'(el) {
+      const sh = state.proj.shape, raw = String(el.value).trim().replace(',', '.'), v = Number(raw);
+      if (raw === '' || !Number.isFinite(v) || v < 10 || v > 60) { FP.ui.toast('El tope del 4.º trimestre va de 10 a 60 % del año.'); render(); return; }
+      sh.q4Cap = v / 100; sh.mode = 'v2'; state.proj.savedAt = null; render();
+    },
+    'proj-shape-smooth'(el) {
+      const sh = state.proj.shape, raw = String(el.value).trim().replace(',', '.'), v = Number(raw);
+      if (raw === '' || !Number.isFinite(v) || v < 0 || v > 100) { FP.ui.toast('El suavizado va de 0 a 100 %.'); render(); return; }
+      sh.smooth = v / 100; sh.mode = 'v2'; state.proj.savedAt = null; render();
+    },
+    'proj-download-xlsx'() {
+      const r = FP.projectionView.compute(state); if (!r.hasData) { FP.ui.toast('No hay proyección para descargar.'); return; }
+      FP.projectionView.custData(state).then((cust) => {
+        const drivers = FP.projectionDrivers.build(r, { mix: state.proj.drv.mix, newShare: state.proj.drv.newShare, cust });
+        FP.xlsxWriter.download(FP.planExport.fileName(r), FP.xlsxWriter.build(FP.planExport.buildPlanBook(r, { name: C.app.name, generatedAt: r.today, drivers })));
+      }).catch((e) => FP.ui.toast(`No se pudo armar el Excel: ${e.message}`));
+    },
+    'proj-drv-mix'(el) { state.proj.drv.mix = el.value; render(); },
+    'proj-drv-channel'(el) { state.proj.drv.channel = el.value; render(); },
+    'proj-drv-new'(el) {
+      const raw = String(el.value).trim().replace(',', '.');
+      if (raw === '') { state.proj.drv.newShare = null; render(); return; }
+      const v = Number(raw); if (!Number.isFinite(v) || v < 0 || v > 100) { FP.ui.toast('El % de pacientes nuevos va de 0 a 100.'); render(); return; }
+      state.proj.drv.newShare = v / 100; render();
+    },
+    'proj-custom-clear'() { state.proj.custom = null; state.proj.use = 'proposed'; state.proj.savedAt = null; render(); },
     'proj-reset'() { state.proj.growth = 0.16; state.proj.shares = null; state.proj.savedAt = null; render(); },
     'proj-download-json'() {
       const r = FP.projectionView.compute(state);
@@ -4658,14 +4706,15 @@
       const r = FP.projectionView.compute(state); if (!r.hasData) return;
       const ty = r.targetYear, prev = storage.load(yk(K.targets, ty));
       const had = prev && prev.data && prev.data.annual && prev.data.annual.revenue;
-      if (had && !window.confirm(`Ya hay metas de ${ty} guardadas (${FP.format.currency(prev.data.annual.revenue, 0)}). ¿Reemplazarlas por la meta propuesta (${FP.format.currency(r.meta.total, 0)})?`)) return;
+      const kindTxt = r.meta.kind === 'custom' ? 'la meta personalizada' : 'la meta propuesta';
+      if (had && !window.confirm(`Ya hay metas de ${ty} guardadas (${FP.format.currency(prev.data.annual.revenue, 0)}). ¿Reemplazarlas por ${kindTxt} (${FP.format.currency(r.meta.total, 0)})?`)) return;
       const t = DM.createTargets(ty);
       t.annual.revenue = r.meta.total; r.rows.forEach((x) => { t.byChannel[x.id].revenue = x.meta; });
       t.updatedAt = new Date().toISOString();
       if (!storage.save(yk(K.targets, ty), t)) { FP.ui.toast(`No se pudieron guardar las metas de ${ty}: ${storage.lastError || 'sin espacio'}.`); return; }
       if (state.year === ty) { state.targets = t; refresh(); }
       state.proj.savedAt = Date.now(); state.proj.savedTotal = r.meta.total;
-      FP.ui.toast(`Metas de ${ty} guardadas: ${FP.format.currency(r.meta.total, 0)} en total.`);
+      FP.ui.toast(`Metas de ${ty} guardadas (${r.meta.kind === 'custom' ? 'meta personalizada' : 'meta propuesta'}): ${FP.format.currency(r.meta.total, 0)} en total.`);
       render();
     },
     'proj-open-plan'() {
@@ -6449,7 +6498,7 @@
     if (op && FP.bgTask) FP.bgTask.finish(state.cloud.msg);   // desde otra pantalla: aviso con el resultado (el texto completo queda en Cuenta)
   }
 
-  FP.app = { cloudProvider, state, actions, resetAnalysis, paGran, paFromSelection, ensureFunnelSeries, ensureSeasonalContext, ensureVisitDiff, opEnsure, calibrateNow, calAutoCheck, pcalAnalysis, pcalAutoCheck, projParams, render, demoInfo, saveStore, savingChain, paLevel, paNextChoices, paFilter, periodRange, storage, repo, lsStorage, lsAdapter, retryMigration: async () => { migrationState = await FP.storageMigration.migrate({ ls: lsStorage, lsAdapter, repo, force: true }); state.storage.migration = migrationState; return migrationState; } };
+  FP.app = { cloudProvider, state, actions, resetAnalysis, paGran, paFromSelection, ensureFunnelSeries, ensureSeasonalContext, ensureVisitDiff, opEnsure, calibrateNow, calAutoCheck, pcalAnalysis, pcalAutoCheck, projParams, projCustom, render, demoInfo, saveStore, savingChain, paLevel, paNextChoices, paFilter, periodRange, storage, repo, lsStorage, lsAdapter, retryMigration: async () => { migrationState = await FP.storageMigration.migrate({ ls: lsStorage, lsAdapter, repo, force: true }); state.storage.migration = migrationState; return migrationState; } };
 
   // Pantalla de arranque (index.html): se retira al terminar init(); si init() falla se muestra el aviso en lugar de dejar la pantalla en blanco.
   const start = () => init().then(
