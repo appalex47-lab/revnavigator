@@ -159,7 +159,7 @@ async def main():
         await typeinto(qm, '#proj-ca', AMOUNT_TXT)
         ov = await qm.evaluate("({sw: document.documentElement.scrollWidth, iw: window.innerWidth, bw: document.body.scrollWidth})")
         chk('K1 a 360 px no hay desborde horizontal de la página', ov['sw'] <= ov['iw'] + 1 and ov['bw'] <= ov['iw'] + 1, ov)
-        hs = await qm.evaluate("[...document.querySelectorAll('.projuse__opt')].map(e=>Math.round(e.getBoundingClientRect().height))")
+        hs = await qm.evaluate("[...document.querySelectorAll('.projuse__opt:has(input[name=proj-use])')].map(e=>Math.round(e.getBoundingClientRect().height))")
         chk('K2 las opciones del selector miden ≥ 44 px de alto (táctil)', len(hs) == 2 and all(h >= 44 for h in hs), hs)
         iw = await qm.evaluate("(()=>{const a=document.querySelector('#proj-ca').getBoundingClientRect(), g=document.querySelector('#proj-cg').getBoundingClientRect(); return [a.right <= innerWidth, g.right <= innerWidth, Math.round(a.height), Math.round(g.height)]})()")
         chk('K3 los campos caben en pantalla y miden ≥ 36 px', iw[0] and iw[1] and iw[2] >= 36 and iw[3] >= 36, iw)

@@ -17,7 +17,7 @@
   function compute(state) {
     const p = state.proj;
     const forecastRun = state.fc && state.fc.run && state.fc.run.channels ? state.fc.run : null;
-    return FP.projection.build(state.store, { baseYear: state.year, growth: p.growth, shares: p.shares, custom: FP.app.projCustom(), use: p.use, forecastRun, calibration: state.pcal ? FP.projectionCalibration.paramsOf(state.pcal.saved, FP.config.channelIds) : null });
+    return FP.projection.build(state.store, { baseYear: state.year, growth: p.growth, shares: p.shares, custom: FP.app.projCustom(), use: p.use, shape: p.shape, forecastRun, calibration: state.pcal ? FP.projectionCalibration.paramsOf(state.pcal.saved, FP.config.channelIds) : null });
   }
 
   const card = (id, title, desc, body) => `<section class="panel sgcard" aria-labelledby="${id}"><div class="panel__head"><div>
@@ -123,7 +123,8 @@
           ${kpi('Brecha (meta − proyección)', `${res.gap.total >= 0 ? '+' : '−'}${money(Math.abs(res.gap.total))}`, res.gap.uplift === null ? '—' : res.gap.total > 0 ? `la meta pide ${pct(res.gap.uplift)} sobre lo proyectado` : res.gap.total < 0 ? `la proyección supera la meta en ${plain(-res.gap.uplift)}` : 'la meta y la proyección coinciden')}
         </div>
         <div class="projbtns btn-row"><button type="button" class="btn" data-action="proj-reset">Restablecer 16 % y participación de la base</button>
-          <button type="button" class="btn" data-action="proj-download-json">Descargar proyección (JSON)</button><button type="button" class="btn" data-action="proj-download-csv">Descargar reparto mensual (CSV)</button></div>
+          <button type="button" class="btn" data-action="proj-download-json">Descargar proyección (JSON)</button><button type="button" class="btn" data-action="proj-download-csv">Descargar reparto mensual (CSV)</button>
+          <button type="button" class="btn btn--primary" data-action="proj-download-xlsx">Descargar plan ${ty} (Excel)</button></div>
       </div></section>`;
 
     // ---- meta personalizada: la cifra que te piden, junto a la propuesta ----
@@ -189,12 +190,28 @@
     const need = card('pj-n', 'Qué tendría que pasar para cerrar la brecha', 'Para cada canal con brecha: cuánto tendría que subir, por separado, el volumen, el CR o el AOV sobre lo proyectado (los otros dos sin cambio). Es aritmética, no un plan: lo realista suele ser una combinación.',
       needRows ? `<div class="table-wrap"><table class="table ds-table" aria-label="Qué tendría que pasar"><thead><tr><th scope="col">Canal</th><th scope="col" class="num">Volumen (tráfico o contactos)</th><th scope="col" class="num">CR</th><th scope="col" class="num">AOV</th></tr></thead><tbody>${needRows}</tbody></table></div>` : '<p>Ningún canal tiene brecha: la proyección ya alcanza la meta.</p>');
 
-    // ---- reparto mensual ----
-    const mrows = res.monthly.map((m) => { const v = ch === 'total' ? m.total : m.byChannel[ch]; const src = ch === 'total' ? null : SRC[v.source];
-      return `<tr><th scope="row">${esc(m.label)}</th><td class="num">${money(v.base)}${src && v.source !== 'real' ? `<span class="cell-sub">${esc(src[1])}</span>` : ''}</td><td class="num">${money(v.meta)}</td><td class="num">${money(v.proj)}</td></tr>`; }).join('');
-    const mt = ch === 'total' ? res.monthly.reduce((s, m) => ({ b: s.b + m.total.base, m: s.m + m.total.meta, p: s.p + m.total.proj }), { b: 0, m: 0, p: 0 }) : res.monthly.reduce((s, m) => ({ b: s.b + m.byChannel[ch].base, m: s.m + m.byChannel[ch].meta, p: s.p + m.byChannel[ch].proj }), { b: 0, m: 0, p: 0 });
-    const monthly = card('pj-m', 'Reparto mensual de referencia', `Reparte la meta y la proyección con la forma de los meses de la base. Es una referencia: el plan diario lo genera Planear con su propia estacionalidad cuando guardes las metas de ${ty}.`,
-      `<div class="table-wrap"><table class="table ds-table" aria-label="Reparto mensual"><thead><tr><th scope="col">Mes</th><th scope="col" class="num">Base ${by}</th><th scope="col" class="num">Meta ${ty}</th><th scope="col" class="num">Proyección ${ty}</th></tr></thead><tbody>${mrows}<tr class="row--total"><th scope="row">Año</th><td class="num">${money(mt.b)}</td><td class="num">${money(mt.m)}</td><td class="num">${money(mt.p)}</td></tr></tbody></table></div>`);
+    // ---- reparto mensual: forma de los meses de la meta (como hoy o versión 2) ----
+    const sh = res.shape || { mode: 'v1', q4Cap: null, smooth: 0, q4: {} }, v2 = sh.mode === 'v2', ps = p.shape || { q4Cap: 0.3, smooth: 0.4 };
+    const q4t = (v) => (typeof v === 'number' ? plain(v, 1) : '—');
+    const shapeOpt = (v, label, sub) => `<label class="projuse__opt${(v === 'v2') === v2 ? ' is-on' : ''}"><input type="radio" name="proj-shape" value="${v}" data-action="proj-shape" ${(v === 'v2') === v2 ? 'checked' : ''}><span><strong>${label}</strong><span class="cell-sub">${sub}</span></span></label>`;
+    const shapeCard = `<fieldset class="projuse"><legend class="field__hint">Forma de los 12 meses de la meta (la meta total y la proyección no cambian)</legend>
+        ${shapeOpt('v1', 'Como hoy', `forma de la base de ${by} · 4.º trimestre ${q4t(sh.q4.v1)} del año`)}
+        ${shapeOpt('v2', 'Versión 2', `suavizada y con tope al 4.º trimestre · ${q4t(sh.q4.v2)} del año`)}</fieldset>
+      <div class="filters projshape__fields">
+        <div class="field"><label for="proj-sq" class="field__hint">Peso máximo del 4.º trimestre (oct–dic), % del año</label>
+          <div class="field__inline"><input id="proj-sq" type="number" inputmode="decimal" min="10" max="60" step="0.5" value="${(ps.q4Cap * 100).toFixed(1).replace(/\.0$/, '')}" data-action="proj-shape-q4" aria-describedby="proj-sq-h"><span aria-hidden="true">%</span></div>
+          <span class="field__hint" id="proj-sq-h">Hoy pesa ${q4t(sh.q4.base)} en la base de ${by}. Si pesa menos que el tope, no se toca.</span></div>
+        <div class="field"><label for="proj-ss" class="field__hint">Suavizado general de los meses</label>
+          <div class="field__inline"><input id="proj-ss" type="number" inputmode="decimal" min="0" max="100" step="5" value="${Math.round(ps.smooth * 100)}" data-action="proj-shape-smooth" aria-describedby="proj-ss-h"><span aria-hidden="true">%</span></div>
+          <span class="field__hint" id="proj-ss-h">0 % = la forma de la base; 100 % = todos los meses parejos según sus días.</span></div></div>`;
+    const MON = res.monthly, vOf = (m) => (ch === 'total' ? m.total : m.byChannel[ch]);
+    const low = MON.filter((m) => { const v = vOf(m); return v.base > 0 && v.metaV2 < v.base; }).map((m) => m.label);
+    const lowNote = v2 && low.length ? `<p class="note note--warn" role="status">Con esta forma, ${low.join(', ')} quedan con una meta por debajo de lo vendido en ${by} (${ch === 'total' ? 'total digital' : esc((res.rows.find((r) => r.id === ch) || {}).label || '')}). Es lo que sale de bajar el peso del 4.º trimestre con una meta total fija: sube los otros meses y baja esos. Si no es lo que buscas, sube el tope o baja el suavizado.</p>` : '';
+    const mrows = MON.map((m) => { const v = vOf(m), src = ch === 'total' ? null : SRC[v.source], g = v.base > 0 ? v.meta / v.base - 1 : null;
+      return `<tr><th scope="row">${esc(m.label)}</th><td class="num">${money(v.base)}${src && v.source !== 'real' ? `<span class="cell-sub">${esc(src[1])}</span>` : ''}</td>${v2 ? `<td class="num">${money(v.metaV1)}</td>` : ''}<td class="num">${money(v.meta)}</td>${v2 ? `<td class="num">${pct(g)}</td>` : ''}<td class="num">${money(v.proj)}</td></tr>`; }).join('');
+    const mt = MON.reduce((s, m) => { const v = vOf(m); return { b: s.b + v.base, m: s.m + v.meta, m1: s.m1 + v.metaV1, p: s.p + v.proj }; }, { b: 0, m: 0, m1: 0, p: 0 });
+    const monthly = card('pj-m', 'Reparto mensual de referencia', `Reparte la meta y la proyección con la forma de los meses de la base${v2 ? '; la meta usa la versión 2' : ''}. Es una referencia: el plan diario lo genera Planear con su propia estacionalidad cuando guardes las metas de ${ty}. El Excel trae las dos versiones.`,
+      `${shapeCard}${lowNote}<div class="table-wrap"><table class="table ds-table" aria-label="Reparto mensual"><thead><tr><th scope="col">Mes</th><th scope="col" class="num">Base ${by}</th>${v2 ? `<th scope="col" class="num">Meta ${ty} como hoy</th>` : ''}<th scope="col" class="num">Meta ${ty}${v2 ? ' versión 2' : ''}</th>${v2 ? `<th scope="col" class="num">Meta contra la base</th>` : ''}<th scope="col" class="num">Proyección ${ty}</th></tr></thead><tbody>${mrows}<tr class="row--total"><th scope="row">Año</th><td class="num">${money(mt.b)}</td>${v2 ? `<td class="num">${money(mt.m1)}</td>` : ''}<td class="num">${money(mt.m)}</td>${v2 ? `<td class="num">${pct(mt.b > 0 ? mt.m / mt.b - 1 : null)}</td>` : ''}<td class="num">${money(mt.p)}</td></tr></tbody></table></div>`);
 
     // ---- sensibilidad ----
     const srows = res.sensitivity.map((s) => `<tr${s.current ? ' class="row--current"' : ''}><th scope="row">${plain(s.growth, s.custom ? 2 : 1)}${s.current ? ` <span class="cell-sub">${s.custom ? 'tu meta personalizada' : 'el que usas'}</span>` : ''}</th><td class="num">${money(s.meta)}</td><td class="num">${s.gap >= 0 ? '+' : '−'}${money(Math.abs(s.gap))}</td><td class="num">${pct(s.uplift)}</td></tr>`).join('');

@@ -1040,6 +1040,7 @@ main.app-main[tabindex="-1"]:focus { outline: none; }
 .projuse__opt input { margin-top: 3px; flex: none; }
 .projuse__opt > span { display: grid; min-width: 0; }
 .projuse__opt input:disabled + span { color: var(--ds-text-muted); }
+.projshape__fields { max-width: 640px; }
 .projcmp th.projcmp__on, .projcmp td:has(+ .projcmp__on) { color: var(--ds-accent); }
 .projcmp thead th.projcmp__on { border-bottom: 2px solid var(--ds-accent); }
 #projection-view, #projection-view > section { min-width: 0; max-width: 100%; }

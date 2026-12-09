@@ -43,7 +43,7 @@
     cu: { status: 'idle', key: null, result: null, info: null, opts: { reactivationDays: 180, warmupDays: 180, channel: 'total' } },   // «Clientes y LTV»   // «Qué cambió desde ayer»
     stTab: 'herramienta',   // pestaña activa de Configuración (cuenta, ia, datos, herramienta, negocio)
     qFilters: { section: 'all', rule: 'all', file: 'all', page: 1 },   // filtros y página del consolidado de cuarentena
-    proj: { growth: 0.16, shares: null, channel: 'total', savedAt: null, savedTotal: null, custom: null, use: 'proposed' },   // Proyección del próximo año (en esta sesión)   // instantánea de los lotes de Productos para Calidad de datos (ver refreshProductQuality)
+    proj: { growth: 0.16, shares: null, channel: 'total', savedAt: null, savedTotal: null, custom: null, use: 'proposed', shape: { mode: 'v1', q4Cap: 0.30, smooth: 0.40 } },   // Proyección del próximo año (en esta sesión)   // instantánea de los lotes de Productos para Calidad de datos (ver refreshProductQuality)
     view: 'resumen',
     year: C.defaultYear,
     // Fase 0
@@ -1429,7 +1429,7 @@
       customers = { result: res, scopeLabel: o.filter ? `Selección: ${FP.productFilter.describe(o.filter)}${ch === 'total' ? '' : ` · Canal ${FP.analysisContext.channelLabel(ch)}`}` : (ch === 'total' ? 'Toda la empresa' : `Canal ${FP.analysisContext.channelLabel(ch)}`) };
     } catch (e) { /* sin libro de clientes la página se omite */ }
     let profiles = null; try { profiles = ensureProfiles(); } catch (e) { /* sin historia */ }
-    let projection = null; try { projection = FP.projection.build(state.store, { baseYear: state.year, growth: state.proj.growth, shares: state.proj.shares, custom: projCustom(), use: state.proj.use, forecastRun: run, calibration: projParams() }); } catch (e) { /* sin proyección */ }
+    let projection = null; try { projection = FP.projection.build(state.store, { baseYear: state.year, growth: state.proj.growth, shares: state.proj.shares, custom: projCustom(), use: state.proj.use, shape: state.proj.shape, forecastRun: run, calibration: projParams() }); } catch (e) { /* sin proyección */ }
     const an = state.an, pa = state.pa;
     const desc = (f) => (FP.productFilter && f ? FP.productFilter.describe(FP.productFilter.active(f)) : '');
     const rpLabel = (() => { if (!rpF) return ''; let f = rpF; try { if (f.branch) { const b = (FP.productStore.geoOptions({}).branches || []).find((x) => x.code === f.branch); if (b && b.name) f = { ...f, branch: b.name }; } } catch (e) { /* se deja el código */ } return FP.productFilter.describe(f); })();
@@ -4663,6 +4663,23 @@
       const v = el.value === 'custom' ? 'custom' : 'proposed';
       if (v === 'custom' && !state.proj.custom) { FP.ui.toast('Primero escribe la cifra o el % de la meta personalizada.'); render(); return; }
       state.proj.use = v; state.proj.savedAt = null; render();
+    },
+    /** Forma de los 12 meses de la META: «Como hoy» o «Versión 2» (suavizada y con tope al 4.º trimestre). No cambia la meta total ni la proyección. */
+    'proj-shape'(el) { const sh = state.proj.shape; sh.mode = el.value === 'v2' ? 'v2' : 'v1'; state.proj.savedAt = null; render(); },
+    'proj-shape-q4'(el) {
+      const sh = state.proj.shape, raw = String(el.value).trim().replace(',', '.'), v = Number(raw);
+      if (raw === '' || !Number.isFinite(v) || v < 10 || v > 60) { FP.ui.toast('El tope del 4.º trimestre va de 10 a 60 % del año.'); render(); return; }
+      sh.q4Cap = v / 100; sh.mode = 'v2'; state.proj.savedAt = null; render();
+    },
+    'proj-shape-smooth'(el) {
+      const sh = state.proj.shape, raw = String(el.value).trim().replace(',', '.'), v = Number(raw);
+      if (raw === '' || !Number.isFinite(v) || v < 0 || v > 100) { FP.ui.toast('El suavizado va de 0 a 100 %.'); render(); return; }
+      sh.smooth = v / 100; sh.mode = 'v2'; state.proj.savedAt = null; render();
+    },
+    'proj-download-xlsx'() {
+      const r = FP.projectionView.compute(state); if (!r.hasData) { FP.ui.toast('No hay proyección para descargar.'); return; }
+      try { FP.xlsxWriter.download(FP.planExport.fileName(r), FP.xlsxWriter.build(FP.planExport.buildPlanBook(r, { name: C.app.name, generatedAt: r.today }))); }
+      catch (e) { FP.ui.toast(`No se pudo armar el Excel: ${e.message}`); }
     },
     'proj-custom-clear'() { state.proj.custom = null; state.proj.use = 'proposed'; state.proj.savedAt = null; render(); },
     'proj-reset'() { state.proj.growth = 0.16; state.proj.shares = null; state.proj.savedAt = null; render(); },
