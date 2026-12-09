@@ -42,7 +42,8 @@ async function fake(url, o) {
   if (kf && kf.startsWith('eq.')) sel = sel.filter((r) => r.key === kf.slice(3)); if (kf && kf.startsWith('neq.')) sel = sel.filter((r) => r.key !== kf.slice(4));
   if (pf && pf.startsWith('gte.')) sel = sel.filter((r) => r.part >= +pf.slice(4)); if (pf && pf.startsWith('eq.')) sel = sel.filter((r) => r.part === +pf.slice(3));
   if (o.method === 'DELETE') { sel.forEach((r) => rows.splice(rows.indexOf(r), 1)); return resp(204, null); }
-  return resp(200, sel.map((r) => ({ key: r.key, part: r.part, total: r.total, payload: r.payload, updated_at: r.updated_at })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.part - b.part)));
+  const lim = Math.min(q('limit') ? +q('limit') : Infinity, global.__maxRows || Infinity), off = q('offset') ? +q('offset') : 0;   // PostgREST: max-rows del servidor + limit/offset
+  return resp(200, sel.map((r) => ({ key: r.key, part: r.part, total: r.total, bytes: r.payload.length, payload: r.payload, updated_at: r.updated_at })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.part - b.part)).slice(off, off + lim));
 }
 global.fetch = fake;
 addUser('ana@empresa.com', 'clave-ana-1', 'T-A'); addUser('beto@empresa.com', 'clave-beto-1', 'T-A'); addUser('otro@otra.com', 'clave-otro-1', 'T-B'); addUser('sinequipo@empresa.com', 'clave-sin-1', null);
@@ -123,6 +124,13 @@ const provider = { keys: async () => Object.keys(envs), read: async (k) => envs[
   rows.push({ team_id: 'T-A', key: 'cohereApiKey', part: 0, total: 1, payload: JSON.stringify({ savedAt: '2099-01-01T00:00:00Z', data: 'X' }), updated_at: '2099-01-01T00:00:00.000Z' });
   pl = await Cl.pullNewer(writer, isData, {}); ok('claves secretas nunca se traen aunque estén en la nube', !pl.applied.includes('cohereApiKey') && !lsData.cohereApiKey, pl);
   Cl.signOut(); pl = await Cl.pullNewer(writer, isData, {}); ok('sin sesión la sincronización automática no hace nada ni falla', pl.ok && pl.applied.length === 0);
+  // ---- copias con más de 1000 filas: el servidor corta cada respuesta en 1000 (caso real de la copia del equipo) ----
+  await Cl.loginPassword('ana@empresa.com', 'clave-ana-2-nueva', {}); rows.length = 0; global.__maxRows = 1000;
+  const mk = (key, n) => Array.from({ length: n }, (_, i) => ({ team_id: 'T-A', key, part: i, total: n, payload: i === 0 ? '{"a":"' : i === n - 1 ? '"}' : 'x', updated_at: '2026-10-01T00:00:00.000Z' }));
+  rows.push(...mk('aaa', 3), ...mk('big', 1500), ...mk('zzz', 3));   // 1506 filas: 'big' y 'zzz' quedarían fuera o partidas en una lectura de una sola página
+  const big = await Cl.download({});
+  ok('copia de más de 1000 filas: baja completa (sin «incompleta» falsa)', big.ok && big.items.map((i) => i.key).join() === 'aaa,big,zzz' && big.items.find((i) => i.key === 'big').envelope.a.length === 1498, big.error || big.items.map((i) => i.key));
+  global.__maxRows = Infinity; rows.length = 0;
   // ---- retorno desde un enlace de Supabase (hash) ----
   const mkLoc = (hash) => { global.location = { hash, pathname: '/app/', search: '', protocol: 'https:', origin: 'https://x.github.io' }; global.history = { replaceState: (a, b, url) => { global.__url = url; global.location.hash = ''; } }; };
   mkLoc('#/'); ok('sin tokens en el hash: no hace nada', (await Cl.consumeAuthHash({})) === null);
