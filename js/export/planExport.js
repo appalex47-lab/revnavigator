@@ -79,7 +79,7 @@
     if (o.drivers && o.drivers.hasData) {
       const d = o.drivers, V = [];
       const ORDER = ['sessions', 'aov', 'cr', 'orders', 'newPatients', 'recPatients', 'revenue'];
-      const cell = (unit, v) => (unit === 'money' ? money(v) : unit === 'pct' ? pct(v) : int(v));
+      const cell = (unit, v) => (unit === 'money' ? money(v) : unit === 'pct' ? { v: fin(v) ? v : null, f: 'pct2' } : int(v));
       const dRel = (m, x) => (m.unit === 'pct' ? { v: null } : pct(x.rel));
       const dAbs = (m, x) => (m.unit === 'pct' ? dec(x.abs) : m.unit === 'money' ? money(x.abs) : int(x.abs));
       V.push(title(`Sesiones, ticket, CR, pedidos y pacientes: ${by} contra ${ty}`));

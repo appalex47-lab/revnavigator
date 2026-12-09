@@ -4,15 +4,15 @@
  * anchos de columna, filas y columnas congeladas, autofiltro y ajuste de texto. Las cadenas van en línea (inlineStr), sin tabla compartida.
  *
  *   build({ sheets: [{ name, cols: [ancho], rows: [[celda]], freeze: { row, col }, autofilter: 'A6:P40' }] }) → Uint8Array
- *   celda = null | string | number | { v, f: 'text'|'int'|'dec'|'pct'|'money'|'date'|'head'|'title'|'note' }
+ *   celda = null | string | number | { v, f: 'text'|'int'|'dec'|'pct'|'pct2'|'money'|'date'|'head'|'title'|'note' }
  *   download(fileName, bytes) descarga el archivo.
  */
 (function (root) {
   'use strict';
   const FP = (root.FP = root.FP || {});
 
-  // Estilos (índice = cellXfs). 0 texto, 1 encabezado, 2 entero, 3 decimal, 4 porcentaje, 5 moneda, 6 fecha, 7 título, 8 nota, 9 texto con ajuste
-  const FORMATS = { text: 0, head: 1, int: 2, dec: 3, pct: 4, money: 5, date: 6, title: 7, note: 8, wrap: 9 };
+  // Estilos (índice = cellXfs). 0 texto, 1 encabezado, 2 entero, 3 decimal, 4 porcentaje, 5 moneda, 6 fecha, 7 título, 8 nota, 9 texto con ajuste, 10 porcentaje con 2 decimales
+  const FORMATS = { text: 0, head: 1, int: 2, dec: 3, pct: 4, money: 5, date: 6, title: 7, note: 8, wrap: 9, pct2: 10 };
   const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <numFmts count="3"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0"/><numFmt numFmtId="165" formatCode="0.0%"/><numFmt numFmtId="166" formatCode="yyyy\\-mm\\-dd"/></numFmts>
@@ -20,7 +20,7 @@
 <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F5FE0"/><bgColor indexed="64"/></patternFill></fill></fills>
 <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-<cellXfs count="10">
+<cellXfs count="11">
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
 <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
 <xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
@@ -31,6 +31,7 @@
 <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
 <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+<xf numFmtId="10" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
 </cellXfs>
 <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>`;

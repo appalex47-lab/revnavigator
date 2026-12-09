@@ -94,6 +94,7 @@ const dv = bookD.sheets[1].rows, tr0 = dv.findIndex((r) => r[0] && r[0].v === 'T
 t('«Drivers»: la venta del total es la base, la proyección y la meta', rev[1].v === B.base.total && rev[2].v === B.projection.total && rev[3].v === B.meta.total, rev.slice(1, 4).map((c) => c.v));
 const crr = dv.slice(tr0).find((r) => r[0] === 'Conversión (CR)');
 t('«Drivers»: CR con delta en puntos (sin %)', crr[4].v === null && typeof crr[5].v === 'number');
+t('«Drivers»: el CR va con 2 decimales (0.00 %) para ver 1.53 → 1.66', crr[1].f === 'pct2' && crr[2].f === 'pct2' && crr[3].f === 'pct2');
 t('«Drivers» sin libro de clientes deja pacientes vacíos', (() => { const b = PE.buildPlanBook(B, { drivers: ctx.FP.projectionDrivers.build(B, {}) }), r = b.sheets[1].rows.find((x) => x[0] === 'Pacientes nuevos (estimado)'); return r && r[1].v === null; })());
 if (ctx.FP.xlsxWriter) {
   const bytes = ctx.FP.xlsxWriter.build(book);
