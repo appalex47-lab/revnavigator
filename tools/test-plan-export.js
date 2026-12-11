@@ -77,6 +77,10 @@ t('hoja de canal: total de meta hoy y v2 = meta del canal', ecoTot[3].v === ecoR
 t('hoja de canal: 12 meses + total', eco.rows.filter((r) => r[0] && /^(Ene|Feb|Mar|Abr|May|Jun|Jul|Ago|Sep|Oct|Nov|Dic)/.test(typeof r[0] === 'string' ? r[0] : '')).length === 12);
 const d = PE.drivers(B.channels[0], 1e6, 1000);
 t('drivers: pedidos = meta ÷ ticket; sesiones = pedidos ÷ CR', near(d.orders, 1e6 / B.channels[0].aov) && near(d.sessions, d.orders / B.channels[0].cr) && near(d.crReq, d.orders / 1000));
+t('drivers por mes: usan el ticket y el CR de ese mes', (() => { const x = PE.drivers({ aov: 1, cr: 1 }, 900, { revenue: 1000, orders: 10, traffic: 200 }); return near(x.orders, 9) && near(x.sessions, 180) && near(x.crReq, 9 / 200); })());
+t('drivers por mes: si al mes le falta dato, usan los del año', (() => { const x = PE.drivers({ aov: 50, cr: 0.1 }, 1000, { revenue: 0, orders: 0, traffic: 300 }); return near(x.orders, 20) && near(x.sessions, 200); })());
+t('hoja de canal: un mes con meta menor que su venta no pide más pedidos que los que tuvo', eco.rows.filter((r) => typeof r[0] === 'string' && r[3] && r[1] && r[10] && r[13] && r[3].v < r[1].v).every((r) => r[13].v <= r[10].v));
+t('hoja de canal: pedidos necesarios del total = suma de los 12 meses', (() => { const ms = eco.rows.filter((r) => typeof r[0] === 'string' && r[13] && typeof r[13].v === 'number'); return ms.length === 12 && ms.reduce((s, r) => s + r[13].v, 0) === ecoTot[13].v; })());
 t('drivers sin ticket o sin tráfico quedan vacíos, no NaN', (() => { const x = PE.drivers({ aov: null, cr: null }, 1e6, 0); return x.orders === null && x.sessions === null && x.crReq === null; })());
 t('ninguna celda es NaN ni Infinity', book.sheets.every((s) => s.rows.flat().every((c) => !(c && typeof c === 'object' && typeof c.v === 'number' && !Number.isFinite(c.v)))));
 t('el nombre del archivo lleva el año objetivo', /^plan_2027_/.test(PE.fileName(B)));

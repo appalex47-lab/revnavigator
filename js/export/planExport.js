@@ -29,9 +29,17 @@
   function chLabel(res, id) { const c = res.channels.find((x) => x.id === id); return c ? c.label : id; }
   const safe = (n) => String(n).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim();
 
-  /** Drivers de un canal para una meta mensual: pedidos y sesiones necesarias con CR y ticket del año base; CR necesario con sesiones del año base. */
-  function drivers(c, metaMonth, trafficMonth) {
-    const aov = c.aov, cr = c.cr;
+  /**
+   * Drivers de un canal para una meta mensual. `month` puede ser el mes del año base ({ revenue, orders, traffic })
+   * o solo sus sesiones (número). Con el mes completo se usan el ticket y el CR de ESE mes (así un mes con meta menor
+   * que su venta nunca pide más pedidos que los que tuvo); si al mes le falta dato, se usan los del año base completo.
+   */
+  function drivers(c, metaMonth, month) {
+    const m = month && typeof month === 'object' ? month : { traffic: month };
+    const trafficMonth = m.traffic;
+    const mAov = fin(m.revenue) && fin(m.orders) && m.orders > 0 ? m.revenue / m.orders : null;
+    const mCr = fin(m.orders) && fin(m.traffic) && m.traffic > 0 && m.orders > 0 ? m.orders / m.traffic : null;
+    const aov = mAov !== null ? mAov : c.aov, cr = mCr !== null ? mCr : c.cr;
     const orders = fin(aov) && aov > 0 ? metaMonth / aov : null;
     const sessions = orders !== null && fin(cr) && cr > 0 ? orders / cr : null;
     const crReq = orders !== null && fin(trafficMonth) && trafficMonth > 0 ? orders / trafficMonth : null;
@@ -72,6 +80,7 @@
       dec(fin(res.meta.growth) && fin(res.projection.growth) ? (res.meta.growth - res.projection.growth) * 100 : null), int(tOrders), int(tTraffic), pct(tTraffic > 0 ? tOrders / tTraffic : null), money(tOrders > 0 ? res.base.total / tOrders : null)]);
     R.push([]);
     R.push(note('«Sesiones» y «tráfico» son lo mismo en la app. CR = pedidos ÷ sesiones. Ticket = venta ÷ pedidos. Pedidos y sesiones solo cuentan los días con dato de tráfico.'));
+    R.push(note('Las sesiones y el CR del total suman unidades distintas (sesiones de web y app, conversaciones de WhatsApp y llamadas entrantes): son referencia, no un CR comparable entre canales.'));
     if (res.warnings && res.warnings.length) { R.push([]); R.push(head(['Avisos de la proyección'])); res.warnings.forEach((w) => R.push([w])); }
     sheets.push({ name: 'Resumen', cols: [34, 18, 18, 16, 18, 16, 22, 20, 14, 14, 11, 12], rows: R, freeze: { row: 0, col: 1 } });
 
@@ -94,6 +103,8 @@
       V.push([]); V.push(head(['Cómo se calcula']));
       ['Venta = sesiones × CR × ticket y pedidos = sesiones × CR. El factor de crecimiento de la venta (meta o proyección contra la base) se reparte en esos tres motores según el reparto elegido, de forma multiplicativa, así que el producto cuadra con la venta.',
         'Pacientes: «activos por mes» (un paciente que compra en 3 meses cuenta 3 veces; los nuevos son únicos). Recurrentes incluye reactivados. Se estiman con los pedidos y dos razones observadas en el libro de clientes de la base: pedidos por paciente y % de nuevos. Se mantienen constantes en el año siguiente, salvo el % de nuevos si se cambió.',
+        'Los pacientes del total digital suman los de cada canal. Como el ID de cliente es el mismo en todos los canales, un paciente que compra en dos canales cuenta dos veces: el total sobrestima pacientes únicos.',
+        'El tráfico y el CR del total digital mezclan sesiones, conversaciones y llamadas: son referencia, no un CR comparable.',
         'Es aritmética para dimensionar el esfuerzo, no un pronóstico de retención ni de tráfico.', ...d.notes].forEach((t) => V.push([{ v: t, f: 'wrap' }]));
       sheets.push({ name: 'Drivers', cols: [34, 17, 17, 17, 18, 20, 18, 20, 18, 20], rows: V, freeze: { row: 0, col: 1 } });
     }
@@ -132,27 +143,31 @@
       S.push(['Brecha en puntos de crecimiento', dec(fin(r.metaGrowth) && fin(r.projGrowth) ? (r.metaGrowth - r.projGrowth) * 100 : null)]);
       S.push([`Pedidos ${by}`, int(c.orders)]); S.push([`Sesiones ${by}`, int(c.traffic)]); S.push([`CR ${by}`, pct(c.cr)]); S.push([`Ticket promedio ${by}`, money(c.aov)]);
       S.push([]);
-      S.push(head(['Qué tendría que pasar para llegar a la meta (moviendo una sola palanca)', 'Valor']));
+      S.push(head([`Qué tendría que pasar para llegar a la meta, contra la proyección ${ty} (moviendo una sola palanca)`, 'Valor']));
       if (r.needs) {
         S.push(['Más sesiones, con el mismo CR y ticket', pct(r.needs.volumePct)]);
-        S.push(['O más CR (puntos porcentuales), con las mismas sesiones y ticket', fin(r.needs.crPp) ? dec(r.needs.crPp) : null]);
+        S.push([`O más CR (puntos porcentuales sobre el CR ${by}), con las mismas sesiones y ticket`, fin(r.needs.crPp) ? dec(r.needs.crPp) : null]);
         S.push(['O más ticket, con las mismas sesiones y CR', pct(r.needs.aovPct)]);
       } else S.push(['La proyección ya alcanza o supera la meta de este canal.', null]);
       S.push([]);
       const h0 = S.length;
       S.push(head(['Mes', `Venta ${by}`, 'Origen del dato', `Meta ${ty} hoy`, `Meta ${ty} v2`, 'Crecim. hoy', 'Crecim. v2', `Proyección ${ty}`, 'Brecha hoy', 'Brecha v2',
         `Pedidos ${by}`, `Sesiones ${by}`, `CR ${by}`, 'Pedidos necesarios hoy', 'Pedidos necesarios v2', 'Sesiones necesarias hoy', 'Sesiones necesarias v2', 'CR necesario hoy (mismas sesiones)', 'CR necesario v2 (mismas sesiones)']));
+      const acc = { o1: 0, o2: 0, s1: 0, s2: 0, ok1: true, ok2: true };
       res.monthly.forEach((m, mi) => {
-        const b = c.months[mi], x = m.byChannel[id], d1 = drivers(c, x.metaV1, b.traffic), d2 = drivers(c, x.metaV2, b.traffic);
+        const b = c.months[mi], x = m.byChannel[id], d1 = drivers(c, x.metaV1, b), d2 = drivers(c, x.metaV2, b);
+        [[d1, 'o1', 's1', 'ok1'], [d2, 'o2', 's2', 'ok2']].forEach(([d, o, s, ok]) => { if (d.orders === null || d.sessions === null) acc[ok] = false; else { acc[o] += Math.round(d.orders); acc[s] += Math.round(d.sessions); } });
         S.push([m.label, money(b.revenue), SRC[b.source] || b.source, money(x.metaV1), money(x.metaV2), pct(yoy(x.metaV1, b.revenue)), pct(yoy(x.metaV2, b.revenue)), money(x.proj), money(x.metaV1 - x.proj), money(x.metaV2 - x.proj),
           int(b.orders), int(b.traffic), pct(b.traffic > 0 && b.orders > 0 ? b.orders / b.traffic : null), int(d1.orders), int(d2.orders), int(d1.sessions), int(d2.sessions), pct(d1.crReq), pct(d2.crReq)]);
       });
       const T = res.monthly.map((m) => m.byChannel[id]), t1 = sum(T.map((x) => x.metaV1)), t2 = sum(T.map((x) => x.metaV2)), tp = sum(T.map((x) => x.proj));
-      const D1 = drivers(c, t1, c.traffic), D2 = drivers(c, t2, c.traffic);
+      const tot = (ok, o, s) => (ok ? { orders: o, sessions: s, crReq: fin(c.traffic) && c.traffic > 0 ? o / c.traffic : null } : { orders: null, sessions: null, crReq: null });
+      const D1 = tot(acc.ok1, acc.o1, acc.s1), D2 = tot(acc.ok2, acc.o2, acc.s2);
       S.push([{ v: 'Total', f: 'head' }, money(c.revenue), '', money(t1), money(t2), pct(yoy(t1, c.revenue)), pct(yoy(t2, c.revenue)), money(tp), money(t1 - tp), money(t2 - tp),
         int(c.orders), int(c.traffic), pct(c.cr), int(D1.orders), int(D2.orders), int(D1.sessions), int(D2.sessions), pct(D1.crReq), pct(D2.crReq)]);
       S.push([]);
-      S.push(note('Pedidos necesarios = meta del mes ÷ ticket del año base. Sesiones necesarias = pedidos necesarios ÷ CR del año base. CR necesario = pedidos necesarios ÷ sesiones del mismo mes del año base.'));
+      S.push(note(`Pedidos necesarios = meta del mes ÷ ticket de ese mes en ${by}. Sesiones necesarias = pedidos necesarios ÷ CR de ese mes en ${by}. CR necesario = pedidos necesarios ÷ sesiones del mismo mes de ${by}. El total suma los 12 meses. Si a un mes le falta dato, usa el ticket y el CR del año completo.`));
+      S.push(note('Estos «necesarios» mueven un solo motor. La hoja Drivers reparte el crecimiento entre sesiones, CR y ticket, por eso sus pedidos de meta no coinciden con estos.'));
       S.push(note('Es aritmética para dimensionar el esfuerzo, no un pronóstico: supone que las otras palancas se quedan como en el año base.'));
       if (c.months.some((x) => x.source !== 'real')) S.push(note(`Meses con origen «Año anterior» o «Sin dato»: ${by} aún no los cierra; su venta, pedidos y sesiones vienen del año anterior (o faltan).`));
       sheets.push({ name: safe(c.label) || `Canal ${ci + 1}`, cols: [34, 16, 14, 17, 17, 11, 11, 17, 16, 16, 12, 13, 9, 14, 14, 15, 15, 16, 16], rows: S, freeze: { row: h0 + 1, col: 1 } });
@@ -170,7 +185,7 @@
       `Distribución mensual «Versión 2»: primero se mezcla esa forma con una forma pareja (peso de cada mes = sus días) según el suavizado (${Math.round(sh.smooth * 100)} %); después, si octubre a diciembre pesan más que el tope (${fin(sh.q4Cap) ? pctTxt(sh.q4Cap) : 'sin tope'}), se bajan a ese tope y lo que sobra se reparte en los otros nueve meses en proporción a su peso. Aplica a la meta; la proyección no cambia.`,
       'Las dos versiones suman exactamente la misma meta anual por canal; solo cambia cuánto cae en cada mes.',
       'Sesiones y tráfico son lo mismo. CR = pedidos ÷ sesiones. Ticket = venta ÷ pedidos.',
-      'Drivers: pedidos y sesiones necesarias usan el CR y el ticket del año base completo; el CR necesario usa las sesiones del mismo mes del año base. Mueven una sola palanca a la vez.',
+      'Drivers por mes (hojas de canal): pedidos y sesiones necesarias usan el ticket y el CR de ese mismo mes del año base (o los del año completo si al mes le falta dato); el CR necesario usa las sesiones del mismo mes. Mueven una sola palanca a la vez.',
       'Los pedidos y las sesiones del año base suman solo los días que traen dato de tráfico; si un canal no reporta tráfico, sus drivers quedan vacíos.',
     ].forEach((t) => A.push([{ v: t, f: 'wrap' }]));
     sheets.push({ name: 'Supuestos', cols: [130], rows: A });
