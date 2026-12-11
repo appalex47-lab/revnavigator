@@ -16,9 +16,11 @@
   const DEFAULT_RULES = { rowsDropPct: 0.2, revenueChangePct: 0.05 };
 
   const num = (x) => (typeof x === 'number' && isFinite(x) ? x : 0);
+  const TAG_FIELDS = ['dayType', 'event', 'holiday', 'season', 'notes'];   // igual que FP.dataStore.valuesSig: una etiqueta nueva es un cambio
   function sig(r) {
     const m = (r && r.metrics) || {};
-    return Object.keys(m).sort().map((k) => `${k}:${m[k] && m[k].value !== undefined && m[k].value !== null ? m[k].value : ''}`).join('|');
+    return Object.keys(m).sort().map((k) => `${k}:${m[k] && m[k].value !== undefined && m[k].value !== null ? m[k].value : ''}`).join('|')
+      + '#' + TAG_FIELDS.map((k) => `${k}:${r && r[k] !== undefined && r[k] !== null ? r[k] : ''}`).join('|');
   }
 
   /** Resumen a partir de registros canónicos del almacén (venta real, plan, histórico, segmentos). */
