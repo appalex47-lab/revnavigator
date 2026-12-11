@@ -55,7 +55,7 @@
     if (!(T > 0)) return `<div id="ss-check"><h4 class="h4">3 · ¿Todo cuadra con tu Meta anual total?</h4><p class="field__hint">Captura arriba la <strong>Meta anual total</strong> y el reparto por canal: aquí verás que meses, días, pedidos y tráfico suman a esa meta.</p></div>`;
     let plan;
     try {
-      const profiles = state.planning.profiles || FP.seasonality.buildProfiles(FP.dataStore.records(state.store, 'historical'), cfg, state.year);
+      const profiles = state.planning.profiles || FP.seasonality.buildProfiles(FP.seasonality.sourceRecords(state.store, cfg), cfg, state.year);
       plan = FP.planning.generatePlan({ year: state.year, targets: state.targets, store: state.store, events: state.events, settings: state.planning.settings, profiles });
     } catch (e) { return ''; }
     const sumCh = chans.reduce((a, ch) => a + state.targets.byChannel[ch].revenue, 0);

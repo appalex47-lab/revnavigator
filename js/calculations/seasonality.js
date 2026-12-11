@@ -17,9 +17,10 @@
  *   Así no se asume un efecto de quincena: aparece solo si los datos lo muestran.
  * - F_evento / F_festivo: ratio de los días con ese evento contra base × F_diaSemana.
  *   Encogido por muestra, acotado a `eventFactorBounds`, con confianza por años observados.
- * - F_temporada: ratio de días con temporada contra días regulares SIN temporada del mismo
- *   mes. Si la temporada cubre meses completos no hay contraste: su efecto ya está en el
- *   peso mensual y el factor queda en 1 (se informa).
+ * - F_temporada: ratio de días con temporada contra los días regulares del mismo mes que son de
+ *   otra temporada (o de ninguna). Las temporadas largas (28 días o más seguidos, como frío o calor)
+ *   y las que ocupan el mes completo no se aplican por día: su efecto ya está en el peso mensual y
+ *   el factor queda en 1 (se informa).
  * - Peso mensual: índice de venta diaria promedio por mes en años COMPLETOS
  *   (cada mes con ≥ monthMinCoverage de días). Se multiplica por los días del mes del año
  *   planeado al distribuir, así febrero bisiesto recibe su día extra.
@@ -34,7 +35,34 @@
   const Cal = () => FP.calendar;
 
   const MIN_REGULAR_DAYS_FOR_BASE = 5;
-  const keyOf = (s) => FP.normalize.simplify(s);
+  /** Una temporada que dura al menos tantos días seguidos (frío, calor, cuesta de enero…) ya está en el peso mensual: no se aplica otra vez por día. */
+  const SEASON_LONG_RUN_DAYS = 28;
+  /** Dos días de una misma temporada separados por más de estos días (p. ej. por un evento de 9 días) cuentan como tramos distintos. */
+  const SEASON_GAP_DAYS = 10;
+  /**
+   * Llave de un evento, festivo o temporada: nombre sin acentos ni mayúsculas y SIN el año.
+   * «Hot Sale 2025» y «Hot Sale» son el mismo evento: la fecha puede cambiar de un año a otro, el nombre es lo que lo identifica.
+   */
+  const keyOf = (s) => {
+    const k = FP.normalize.simplify(s);
+    const sinAnio = k.replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim();
+    return sinAnio || k;
+  };
+
+  /**
+   * Registros con los que se calcula la estacionalidad: el Histórico MÁS la Venta real cargada (días ya cerrados).
+   * Si un mismo día y canal está en los dos, gana la Venta real. El corte por año planeado lo hace dailySeries (periodo).
+   */
+  function sourceRecords(store, cfg) {
+    const hist = FP.dataStore.records(store, 'historical');
+    if (cfg && cfg.includeActualHistory === false) return hist;
+    const act = FP.dataStore.records(store, 'actual');
+    if (!act.length) return hist;
+    const observed = (r) => r.date && r.channel && r.metrics && r.metrics.revenue && r.metrics.revenue.source === 'observed';
+    const have = new Set();
+    act.forEach((r) => { if (observed(r)) have.add(`${r.date}|${r.channel}`); });
+    return hist.filter((r) => !have.has(`${r.date}|${r.channel}`)).concat(act);
+  }
 
   /* ---------- Serie diaria ---------- */
 
@@ -61,6 +89,7 @@
           orders: r.metrics.orders.source === 'observed' ? r.metrics.orders.value : null,
           traffic: r.metrics.trafficVolume.source === 'observed' ? r.metrics.trafficVolume.value : null,
           event: r.event || null, holiday, season: r.season || null,
+          src: String(r.key || '').endsWith('|actual') ? 'actual' : 'historical',
           regular: !r.event && !holiday && (r.dayType === 'regular' || !r.dayType)
         };
       })
@@ -185,7 +214,8 @@
         key: g.key, name: g.name, type, raw, factor: confidence === 'insufficient' ? 1 : shrunk,
         applied: confidence !== 'insufficient', samples: n, occurrences, years: [...g.years].sort(), confidence,
         outliers: W().countOutliers(g.ratios, cfg.outlierMadK), capped,
-        note: confidence === 'insufficient' ? `Menos de ${cfg.minSamples} días observados: no se aplica.` :
+        note: confidence === 'insufficient'
+          ? (type === 'holiday' && g.key !== 'holiday:*' ? `Menos de ${cfg.minSamples} días observados: se usa el factor de Festivo (general).` : `Menos de ${cfg.minSamples} días observados: no se aplica.`) :
           confidence === 'limited' ? 'Observado en un solo año: factor encogido hacia 1.' : null
       };
     });
@@ -207,23 +237,58 @@
     return { ...groupFactors(ev, cfg, 'event'), ...groupFactors(hol, cfg, 'holiday') };
   }
 
-  function calculateSeasonWeights(series, dowFactors, cfg) {
-    // Base: días regulares SIN temporada del mismo año-mes
-    const base = new Map();
+  /** Llaves de temporadas que en algún año duran SEASON_LONG_RUN_DAYS o más días seguidos (los eventos y festivos dentro no cortan el tramo). */
+  function longSeasonKeys(series) {
+    const byKey = new Map();
     series.forEach((d) => {
-      if (!d.regular || d.season) return;
+      if (!d.season) return;
+      const k = `${keyOf(d.season)}|${d.year}`;
+      if (!byKey.has(k)) byKey.set(k, new Set());
+      byKey.get(k).add(d.date);
+    });
+    const day = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000;
+    const long = new Set();
+    byKey.forEach((dates, k) => {
+      const ds = [...dates].map(day).sort((a, b) => a - b);
+      let start = ds[0], prev = ds[0];
+      const close = (end) => { if (end - start + 1 >= SEASON_LONG_RUN_DAYS) long.add(k.split('|')[0]); };
+      for (let i = 1; i < ds.length; i++) {
+        if (ds[i] - prev > SEASON_GAP_DAYS) { close(prev); start = ds[i]; }
+        prev = ds[i];
+      }
+      close(prev);
+    });
+    return long;
+  }
+
+  function calculateSeasonWeights(series, dowFactors, cfg) {
+    const longKeys = longSeasonKeys(series);
+    // Base: días regulares del mismo año-mes que NO son de esa temporada (sin temporada o de otra temporada).
+    // Antes solo se tomaban días sin ninguna temporada y, si el calendario etiqueta todos los días, nunca había base.
+    const byMonth = new Map();
+    series.forEach((d) => {
+      if (!d.regular) return;
       const k = ymKey(d);
-      if (!base.has(k)) base.set(k, []);
-      base.get(k).push(d.value / dowFactors[d.dow - 1]);
+      if (!byMonth.has(k)) byMonth.set(k, { sum: 0, n: 0, bySeason: new Map() });
+      const g = byMonth.get(k);
+      const v = d.value / dowFactors[d.dow - 1];
+      g.sum += v; g.n += 1;
+      const sk = d.season ? keyOf(d.season) : '';
+      const t = g.bySeason.get(sk) || { sum: 0, n: 0 };
+      t.sum += v; t.n += 1; g.bySeason.set(sk, t);
     });
     const entries = [];
     const absorbed = new Map();
     series.forEach((d) => {
       if (!d.season || !d.regular) return;
       const k = keyOf(d.season);
-      const b = base.get(ymKey(d));
-      if (!b || b.length < MIN_REGULAR_DAYS_FOR_BASE) { absorbed.set(k, (absorbed.get(k) || 0) + 1); return; }
-      entries.push({ key: `season:${k}`, name: d.season, year: d.year, ratio: (d.value / dowFactors[d.dow - 1]) / W().mean(b) });
+      if (longKeys.has(k)) { absorbed.set(k, (absorbed.get(k) || 0) + 1); return; }
+      const g = byMonth.get(ymKey(d));
+      const own = (g && g.bySeason.get(k)) || { sum: 0, n: 0 };
+      const nBase = g ? g.n - own.n : 0;
+      if (!g || nBase < MIN_REGULAR_DAYS_FOR_BASE) { absorbed.set(k, (absorbed.get(k) || 0) + 1); return; }
+      const base = (g.sum - own.sum) / nBase;
+      entries.push({ key: `season:${k}`, name: d.season, year: d.year, ratio: (d.value / dowFactors[d.dow - 1]) / base });
     });
     const out = groupFactors(entries, cfg, 'season');
     absorbed.forEach((n, k) => {
@@ -232,13 +297,13 @@
         const name = series.find((d) => d.season && keyOf(d.season) === k).season;
         out[key] = { key, name, type: 'season', raw: null, factor: 1, applied: false, samples: n, occurrences: 0, years: [],
           confidence: 'insufficient', outliers: 0, capped: false,
-          note: 'La temporada cubre meses completos: su efecto ya está en el peso mensual.' };
+          note: longKeys.has(k) ? `Dura ${SEASON_LONG_RUN_DAYS} días o más seguidos: su efecto ya está en el peso mensual.`
+            : 'No hay otros días del mismo mes con qué compararla. Su efecto ya está en el peso mensual.' };
       }
     });
     return out;
   }
 
-  /** CR y AOV históricos por mes (razón de sumas) y del canal completo. */
   function calculateMetricAssumptions(series, cfg) {
     const acc = Array.from({ length: 12 }, () => ({ rev: 0, ordA: 0, ordC: 0, trf: 0, nA: 0, nC: 0 }));
     const all = { rev: 0, ordA: 0, ordC: 0, trf: 0, nA: 0, nC: 0 };
@@ -289,6 +354,7 @@
       metric: 'revenue',
       period: { ...period, firstDate: series.length ? series[0].date : null, lastDate: series.length ? series[series.length - 1].date : null },
       days: series.length,
+      sources: { historical: series.filter((d) => d.src === 'historical').length, actual: series.filter((d) => d.src === 'actual').length },
       years,
       sufficiency: W().confidenceFrom(monthly.yearsUsed.length, cfg.yearThresholds),
       monthly, dayOfWeek, calendar, events, seasons, metrics,
@@ -335,6 +401,6 @@
   FP.seasonality = {
     dailySeries, monthBaselines, calculateMonthlyWeights, calculateDayOfWeekWeights, calculateDayOfMonthWeights,
     calculateEventWeights, calculateSeasonWeights, calculateMetricAssumptions,
-    resolvePeriod, buildChannelProfile, buildProfiles, effectiveConfig, keyOf
+    sourceRecords, resolvePeriod, buildChannelProfile, buildProfiles, effectiveConfig, keyOf
   };
 })(typeof window !== 'undefined' ? window : globalThis);

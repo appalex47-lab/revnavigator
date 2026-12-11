@@ -44,6 +44,9 @@
           ${hp.mode === 'custom' ? `<div class="inline-dates">
             <input type="date" aria-label="Desde" value="${esc(hp.from || '')}" data-action="plan-setting" data-key="historicalPeriod" data-sub="from">
             <input type="date" aria-label="Hasta" value="${esc(hp.to || '')}" data-action="plan-setting" data-key="historicalPeriod" data-sub="to"></div>` : ''}</div>
+        <div class="field field--check"><label><input type="checkbox" data-action="plan-setting" data-key="includeActualHistory" ${cfg.includeActualHistory !== false ? 'checked' : ''}>
+          Usar también la venta real cargada como historia</label>
+          <span class="field__hint">Suma la Venta real de años anteriores al planeado (días cerrados) al Histórico. Si un día está en los dos, gana la Venta real.</span></div>
         <div class="field"><label for="pc-smooth">Método de suavizado</label>
           <select id="pc-smooth" data-action="plan-setting" data-key="smoothing">
             ${Object.entries(FP.seasonalityView.SMOOTH).map(([k, l]) => `<option value="${k}" ${k === cfg.smoothing ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>

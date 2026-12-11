@@ -1490,7 +1490,7 @@
     const ps = state.planning;
     if (!ps.profiles) {
       const cfg = FP.seasonality.effectiveConfig(ps.settings);
-      ps.profiles = FP.seasonality.buildProfiles(ST.records(state.store, 'historical'), cfg, state.year);
+      ps.profiles = FP.seasonality.buildProfiles(FP.seasonality.sourceRecords(state.store, cfg), cfg, state.year);
     }
     return ps.profiles;
   }
@@ -4883,6 +4883,7 @@
       const key = el.dataset.key, sub = el.dataset.sub;
       const num = () => { const v = FP.normalize.normalizeNumber(el.value).value; return v === null || v < 0 ? null : v; };
       if (key === 'useExplicitPlan') s.useExplicitPlan = el.checked;
+      else if (key === 'includeActualHistory') s.includeActualHistory = el.checked;
       else if (key === 'method' || key === 'smoothing') s[key] = el.value;
       else if (key === 'historicalPeriod') s.historicalPeriod = { ...(s.historicalPeriod || C.planning.historicalPeriod), [sub]: el.value || null };
       else if (key === 'componentWeights') {
