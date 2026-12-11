@@ -202,20 +202,25 @@
       g.ratios.push(e.ratio); g.years.add(e.year);
     });
     const out = {};
+    /* Festivos: un día suelto ya es un dato válido y suelen ser pocos, por eso tienen su propio mínimo y encogimiento
+       (back-test año por año: k = 1 reduce el error de festivos de 0.45 a 0.26; eventos y temporadas siguen con k = 6). */
+    const isHoliday = type === 'holiday';
+    const minSamples = isHoliday && cfg.holidayMinSamples != null ? cfg.holidayMinSamples : cfg.minSamples;
+    const shrinkK = isHoliday && cfg.holidayShrinkageK != null ? cfg.holidayShrinkageK : cfg.shrinkageK;
     groups.forEach((g) => {
       const n = g.ratios.length;
       const raw = W().robustCenter(g.ratios, cfg.smoothing);
       const occurrences = g.years.size;
       let confidence = W().confidenceFrom(occurrences, cfg.eventYearThresholds);
-      if (n < cfg.minSamples) confidence = 'insufficient';
-      const shrunk = W().clamp(W().shrink(raw, n, cfg.shrinkageK), cfg.eventFactorBounds);
+      if (n < minSamples) confidence = 'insufficient';
+      const shrunk = W().clamp(W().shrink(raw, n, shrinkK), cfg.eventFactorBounds);
       const capped = raw !== W().clamp(raw, cfg.eventFactorBounds);
       out[g.key] = {
         key: g.key, name: g.name, type, raw, factor: confidence === 'insufficient' ? 1 : shrunk,
         applied: confidence !== 'insufficient', samples: n, occurrences, years: [...g.years].sort(), confidence,
         outliers: W().countOutliers(g.ratios, cfg.outlierMadK), capped,
         note: confidence === 'insufficient'
-          ? (type === 'holiday' && g.key !== 'holiday:*' ? `Menos de ${cfg.minSamples} días observados: se usa el factor de Festivo (general).` : `Menos de ${cfg.minSamples} días observados: no se aplica.`) :
+          ? (type === 'holiday' && g.key !== 'holiday:*' ? `Menos de ${minSamples} días observados: se usa el factor de Festivo (general).` : `Menos de ${minSamples} días observados: no se aplica.`) :
           confidence === 'limited' ? 'Observado en un solo año: factor encogido hacia 1.' : null
       };
     });

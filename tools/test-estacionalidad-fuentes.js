@@ -43,11 +43,24 @@ t('para planear 2027 entran 2025 (Histórico) y 2026 (Venta real)', p27.sources.
 const p26 = S.buildProfiles(S.sourceRecords(store, cfg), cfg, 2026).ecommerce;
 t('para planear 2026 la Venta real de 2026 no entra (es del año planeado)', p26.years.join() === '2025', p26.years);
 
-// 3) festivos de 1 día por año: con 2 años no alcanzan, con el tercero (Venta real) sí
+// 3) festivos de 1 día por año: mínimo propio de 2 días y encogimiento k = 1 (eventos y temporadas siguen con 3 y k = 6)
 const nav = (y) => (d) => (d === iso(y, 12, 25) ? { mult: 0.2, holiday: 'Navidad' } : d === iso(y, 1, 1) ? { mult: 0.4, holiday: 'Año Nuevo' } : d === iso(y, 11, 2) ? { mult: 0.5, holiday: 'Día de Muertos' } : {});
 const h2 = prof([...year('historical', 2024, nav(2024)), ...year('historical', 2025, nav(2025))], 2027);
 const h3 = prof([...year('historical', 2024, nav(2024)), ...year('historical', 2025, nav(2025)), ...year('actual', 2026, nav(2026))], 2027);
-t('Navidad con 2 años (2 días): sin confianza, no se aplica sola', !h2.events['holiday:navidad'].applied && h2.events['holiday:navidad'].confidence === 'insufficient');
+const n2 = h2.events['holiday:navidad'];
+t('Navidad con 2 años (2 días): ya se aplica (mínimo de festivos = 2)', n2.applied && n2.samples === 2 && n2.confidence === 'sufficient', n2);
+t('con k = 1 el factor de 2 días sigue de cerca lo observado (0.2): 0.2 + 0.8 × 1/3 ≈ 0.47', Math.abs(n2.factor - (1 + (n2.raw - 1) * 2 / 3)) < 1e-9 && n2.factor < 0.5, { raw: n2.raw, factor: n2.factor });
+const cfgViejo = S.effectiveConfig({ holidayShrinkageK: 6, holidayMinSamples: 3 });
+const hViejo = S.buildChannelProfile([...year('historical', 2024, nav(2024)), ...year('historical', 2025, nav(2025))], 'ecommerce', cfgViejo, 2027).events['holiday:navidad'];
+t('con los valores anteriores (k = 6, mínimo 3) esos 2 días no se aplicaban', !hViejo.applied && hViejo.confidence === 'insufficient', hViejo);
+const cfg1d = S.effectiveConfig({ holidayMinSamples: 1 });
+const h1 = S.buildChannelProfile(year('historical', 2025, nav(2025)), 'ecommerce', cfg1d, 2027).events['holiday:navidad'];
+t('el mínimo de festivos se puede bajar a 1 día', h1.applied && h1.samples === 1, h1);
+// eventos: se conservan mínimo 3 y k = 6
+const ev2 = prof([...year('historical', 2024, hot(2024, 15)).slice(0, 0), ...year('historical', 2024, (d) => (d === iso(2024, 5, 15) || d === iso(2024, 5, 16) ? { mult: 1.5, event: 'Hot Sale' } : {})), ...year('historical', 2025, (d) => (d === iso(2025, 5, 15) ? { mult: 1.5, event: 'Hot Sale' } : {}))], 2027).events['event:hot sale'];
+t('un evento con 3 días sigue encogido con k = 6 (3 / 9 del efecto)', ev2.applied && ev2.samples === 3 && Math.abs(ev2.factor - (1 + (ev2.raw - 1) * 3 / 9)) < 1e-9, ev2);
+const ev2b = prof([...year('historical', 2024, (d) => (d === iso(2024, 5, 15) ? { mult: 1.5, event: 'Hot Sale' } : {})), ...year('historical', 2025, (d) => (d === iso(2025, 5, 15) ? { mult: 1.5, event: 'Hot Sale' } : {}))], 2027).events['event:hot sale'];
+t('un evento con 2 días sigue sin aplicarse (mínimo 3 solo cambia en festivos)', !ev2b.applied && ev2b.confidence === 'insufficient', ev2b);
 t('Navidad con 3 años (3 días): se aplica', h3.events['holiday:navidad'].applied && h3.events['holiday:navidad'].factor < 0.8, h3.events['holiday:navidad']);
 
 // 4) respaldo en «Festivo (general)»

@@ -303,6 +303,9 @@
       minSamples: 3,
       /** Encogimiento hacia 1: f = 1 + (f_raw − 1) × n / (n + k). Evita factores extremos con pocos datos. */
       shrinkageK: 6,
+      /** Festivos: mínimo de días y encogimiento propios (back-test: k = 1 es el que mejor predice festivos). */
+      holidayMinSamples: 2,
+      holidayShrinkageK: 1,
       /** Día del mes: solo se aplica si |f − 1| supera z errores estándar (evidencia). */
       calendarEvidenceZ: 2,
       /** …y además el efecto debe ser de al menos este tamaño (1 %). */

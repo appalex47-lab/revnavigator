@@ -57,6 +57,8 @@
         ${numberField('pc-min', 'Número mínimo de muestras', cfg.minSamples, { key: 'minSamples', min: 1, hint: 'Por grupo (evento, temporada, día del mes).' })}
         ${numberField('pc-mad', 'Umbral de extremos (k)', cfg.outlierMadK, { key: 'outlierMadK', min: 1, step: 0.5, hint: 'k × MAD × 1.4826 desde la mediana.' })}
         ${numberField('pc-shrink', 'Encogimiento (k)', cfg.shrinkageK, { key: 'shrinkageK', min: 0, hint: 'Más alto = factores con pocas muestras más cerca de 1.' })}
+        ${numberField('pc-hmin', 'Festivos: mínimo de días', cfg.holidayMinSamples, { key: 'holidayMinSamples', min: 1, hint: 'Un festivo con menos días usa el factor de Festivo (general).' })}
+        ${numberField('pc-hshrink', 'Festivos: encogimiento (k)', cfg.holidayShrinkageK, { key: 'holidayShrinkageK', min: 0, hint: 'Solo festivos. Eventos y temporadas usan el k de arriba.' })}
         ${numberField('pc-cov', 'Cobertura mínima por mes (%)', Math.round(cfg.monthMinCoverage * 100), { key: 'monthMinCoverage', min: 1, max: 100, hint: 'Para que un año cuente como completo.' })}
       </div>
       <h3 class="h4">Intensidad de cada componente (0 a 1)</h3>
