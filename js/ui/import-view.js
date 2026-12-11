@@ -270,7 +270,7 @@
     const rpl = active.replace && active.replace.batchId ? FP.replaceView.planFor(state, active) : null;
     const replaceSame = Boolean(rpl && rpl.cmp && rpl.cmp.added === 0 && rpl.cmp.changed === 0 && rpl.cmp.removed === 0);   // la versión nueva es idéntica a la cargada
     const willImportNow = rpl ? (replaceSame ? 0 : willImport) : active.skipUnchanged && counts ? counts.fresh : willImport;
-    const skipBlock = canSkip ? `<div class="field field--check"><label><input type="checkbox" data-action="staging-skip-unchanged" ${active.skipUnchanged ? 'checked' : ''}> Importar solo filas nuevas o cambiadas (omitir las que ya están cargadas con los mismos valores)</label>
+    const skipBlock = canSkip ? `<div class="field field--check"><label><input type="checkbox" data-action="staging-skip-unchanged" ${active.skipUnchanged ? 'checked' : ''}> Importar solo filas nuevas o cambiadas (omitir las que ya están cargadas con los mismos valores y las mismas etiquetas de evento, festivo, temporada y observaciones)</label>
         <span class="field__hint">${counts ? (counts.unchanged ? `Ya están cargadas sin cambios: ${F().integer(counts.unchanged)}. Nuevas o con cambios: ${F().integer(counts.fresh)}.${counts.fresh === 0 && active.skipUnchanged ? ' No hay nada nuevo que importar: puedes descartar el archivo.' : ''}` : 'Ninguna de estas filas está cargada todavía.') : 'Con archivos grandes, el conteo se informa al importar.'}</span></div>` : '';
 
     const tabs = items.length > 1 ? `<div class="file-tabs" role="tablist">${items.map((i) => {

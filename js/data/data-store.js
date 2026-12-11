@@ -76,9 +76,13 @@
    * No aplica a Segmentos (su llave no incluye dimensión/segmento) ni a Productos (almacén propio). */
   const SKIPPABLE = ['historical', 'plan', 'actual'];
   const canSkipUnchanged = (dataType) => SKIPPABLE.includes(dataType);
+  // Firma de un registro: métricas + atributos del día. Si solo cambia evento, festivo, temporada, tipo de día u observaciones,
+  // la fila cuenta como «cambiada» (antes se tomaba como «sin cambios» y la etiqueta nueva nunca entraba).
+  const TAG_FIELDS = ['dayType', 'event', 'holiday', 'season', 'notes'];
+  function tagsSig(r) { return TAG_FIELDS.map((k) => `${k}:${r && r[k] !== undefined && r[k] !== null ? r[k] : ''}`).join('|'); }
   function valuesSig(r) {
     const m = (r && r.metrics) || {};
-    return Object.keys(m).sort().map((k) => `${k}:${m[k] && m[k].value !== undefined && m[k].value !== null ? m[k].value : ''}`).join('|');
+    return Object.keys(m).sort().map((k) => `${k}:${m[k] && m[k].value !== undefined && m[k].value !== null ? m[k].value : ''}`).join('|') + '#' + tagsSig(r);
   }
   /** (registro) → true si ya hay un registro vigente con esa llave y los mismos valores. Se arma antes de agregar nada. */
   function unchangedPredicate(store, dataType) {
