@@ -4884,7 +4884,7 @@
       const num = () => { const v = FP.normalize.normalizeNumber(el.value).value; return v === null || v < 0 ? null : v; };
       if (key === 'useExplicitPlan') s.useExplicitPlan = el.checked;
       else if (key === 'includeActualHistory') s.includeActualHistory = el.checked;
-      else if (key === 'method' || key === 'smoothing') s[key] = el.value;
+      else if (key === 'method' || key === 'smoothing' || key === 'tuneMode') s[key] = el.value;
       else if (key === 'historicalPeriod') s.historicalPeriod = { ...(s.historicalPeriod || C.planning.historicalPeriod), [sub]: el.value || null };
       else if (key === 'componentWeights') {
         const v = num();
@@ -4894,7 +4894,7 @@
         let v = num();
         if (v === null) { FP.ui.toast('Escribe un número válido.'); render(); return; }
         if (key === 'monthMinCoverage') v = Math.min(1, v / 100);
-        if (key === 'minSamples') v = Math.max(1, Math.round(v));
+        if (key === 'minSamples' || key === 'holidayMinSamples') v = Math.max(1, Math.round(v));
         s[key] = v;
       }
       savePlanningSettings();

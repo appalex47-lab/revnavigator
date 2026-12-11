@@ -18,6 +18,26 @@
   const factor = (f) => (f === null || f === undefined ? '—' : f.toFixed(3));
   const pct = (x, d = 1) => F().percent(x, d);
 
+  /** Qué valores eligió la selección automática (festivos, eventos y temporadas) y por qué. */
+  function tuningPanel(p, cfg) {
+    const esc = H().esc;
+    const t = p.tuning;
+    if (!t || t.mode !== 'auto') return '<p class="field__hint">Selección automática apagada: se usan los valores de Configuración de planeación.</p>';
+    const kText = (k) => (k >= 1e9 ? 'sin ajuste' : String(k));
+    const rows = Object.values(t.detail).map((r) => `<tr>
+      <td>${esc(r.label)}</td>
+      <td class="num">${esc(kText(r.k))}</td><td class="num">${F().integer(r.minSamples)}</td>
+      <td>${r.changed ? '<strong>Cambió</strong>' : 'Igual'}</td>
+      <td class="num">${r.maeDefault == null ? '—' : r.maeDefault.toFixed(2)}</td>
+      <td class="num">${r.maeChosen == null ? '—' : r.maeChosen.toFixed(2)}</td>
+      <td class="num">${r.maeNeutral == null ? '—' : r.maeNeutral.toFixed(2)}</td>
+      <td class="num">${F().integer(r.nObs)}</td>
+      <td>${esc(r.reason)}</td></tr>`).join('');
+    return `<details class="tuning"><summary><strong>Selección automática</strong> · qué valores se usaron y por qué</summary>
+      <p class="field__hint">Se predice cada año con los demás y se mide el error (cuánto se aleja el factor de lo que pasó). Solo se cambia lo configurado si mejora claramente y gana en la mayoría de los años. Error «sin ajuste» = usar factor 1. Con pocos años o pocos días la prueba es débil: por eso exige datos mínimos.</p>
+      <div class="table-wrap"><table class="table ds-table"><thead><tr><th>Tipo</th><th class="num">k</th><th class="num">Mín. días</th><th>Decisión</th><th class="num">Error configurado</th><th class="num">Error usado</th><th class="num">Error sin ajuste</th><th class="num">Días probados</th><th>Razón</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+  }
+
   function render(state) {
     const esc = H().esc;
     const box = $('seasonality');
@@ -86,6 +106,7 @@
       </dl>
       ${p.monthly.note ? `<p class="note note--warning">${esc(p.monthly.note)}</p>` : ''}
       <p class="field__hint">Datos usados: ${F().integer(p.sources.historical)} días de Histórico${cfg.includeActualHistory === false ? '' : ` y ${F().integer(p.sources.actual)} días de Venta real`}. ${cfg.includeActualHistory === false ? 'La Venta real no se usa (se puede activar en Configuración de planeación).' : 'Si un día está en las dos cargas, cuenta la Venta real.'}</p>
+      ${tuningPanel(p, cfg)}
       ${p.monthly.partialYears.length ? `<p class="field__hint">Años parciales (no cuentan para el peso mensual, sí para día de semana, calendario y eventos): ${esc(p.monthly.partialYears.join(', '))}.</p>` : ''}
 
       <div class="grid-2 grid-2--tight grid-2--wide-left">

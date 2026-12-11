@@ -193,6 +193,15 @@
     };
   }
 
+  /** Encogimiento (k) y mínimo de días de cada tipo. Festivos tienen valores propios; eventos y temporadas pueden tenerlos (los fija la selección automática). */
+  function paramsFor(type, cfg) {
+    const pick = (specific, general) => (cfg[specific] != null ? cfg[specific] : cfg[general]);
+    if (type === 'holiday') return { k: pick('holidayShrinkageK', 'shrinkageK'), min: pick('holidayMinSamples', 'minSamples') };
+    if (type === 'event') return { k: pick('eventShrinkageK', 'shrinkageK'), min: pick('eventMinSamples', 'minSamples') };
+    if (type === 'season') return { k: pick('seasonShrinkageK', 'shrinkageK'), min: pick('seasonMinSamples', 'minSamples') };
+    return { k: cfg.shrinkageK, min: cfg.minSamples };
+  }
+
   /** Factores por grupo (eventos, festivos o temporadas). */
   function groupFactors(entries, cfg, type) {
     const groups = new Map();
@@ -202,27 +211,31 @@
       g.ratios.push(e.ratio); g.years.add(e.year);
     });
     const out = {};
+    /* Festivos: un día suelto ya es un dato válido y suelen ser pocos, por eso tienen su propio mínimo y encogimiento
+       (back-test año por año: k = 1 reduce el error de festivos de 0.45 a 0.26; eventos y temporadas siguen con k = 6). */
+    const { k: shrinkK, min: minSamples } = paramsFor(type, cfg);
     groups.forEach((g) => {
       const n = g.ratios.length;
       const raw = W().robustCenter(g.ratios, cfg.smoothing);
       const occurrences = g.years.size;
       let confidence = W().confidenceFrom(occurrences, cfg.eventYearThresholds);
-      if (n < cfg.minSamples) confidence = 'insufficient';
-      const shrunk = W().clamp(W().shrink(raw, n, cfg.shrinkageK), cfg.eventFactorBounds);
+      if (n < minSamples) confidence = 'insufficient';
+      const shrunk = W().clamp(W().shrink(raw, n, shrinkK), cfg.eventFactorBounds);
       const capped = raw !== W().clamp(raw, cfg.eventFactorBounds);
       out[g.key] = {
         key: g.key, name: g.name, type, raw, factor: confidence === 'insufficient' ? 1 : shrunk,
         applied: confidence !== 'insufficient', samples: n, occurrences, years: [...g.years].sort(), confidence,
         outliers: W().countOutliers(g.ratios, cfg.outlierMadK), capped,
         note: confidence === 'insufficient'
-          ? (type === 'holiday' && g.key !== 'holiday:*' ? `Menos de ${cfg.minSamples} días observados: se usa el factor de Festivo (general).` : `Menos de ${cfg.minSamples} días observados: no se aplica.`) :
+          ? (type === 'holiday' && g.key !== 'holiday:*' ? `Menos de ${minSamples} días observados: se usa el factor de Festivo (general).` : `Menos de ${minSamples} días observados: no se aplica.`) :
           confidence === 'limited' ? 'Observado en un solo año: factor encogido hacia 1.' : null
       };
     });
     return out;
   }
 
-  function calculateEventWeights(series, baselines, dowFactors, cfg) {
+  /** Un dato por día de evento o festivo: razón entre la venta y lo esperado (promedio regular del mes × día de la semana). */
+  function collectEventEntries(series, baselines, dowFactors) {
     const ev = [], hol = [];
     series.forEach((d) => {
       const b = baselines.get(ymKey(d));
@@ -234,6 +247,11 @@
         hol.push({ key: 'holiday:*', name: 'Festivo (general)', year: d.year, ratio });
       }
     });
+    return { ev, hol };
+  }
+
+  function calculateEventWeights(series, baselines, dowFactors, cfg, pre) {
+    const { ev, hol } = pre || collectEventEntries(series, baselines, dowFactors);
     return { ...groupFactors(ev, cfg, 'event'), ...groupFactors(hol, cfg, 'holiday') };
   }
 
@@ -261,7 +279,7 @@
     return long;
   }
 
-  function calculateSeasonWeights(series, dowFactors, cfg) {
+  function collectSeasonEntries(series, dowFactors) {
     const longKeys = longSeasonKeys(series);
     // Base: días regulares del mismo año-mes que NO son de esa temporada (sin temporada o de otra temporada).
     // Antes solo se tomaban días sin ninguna temporada y, si el calendario etiqueta todos los días, nunca había base.
@@ -290,6 +308,11 @@
       const base = (g.sum - own.sum) / nBase;
       entries.push({ key: `season:${k}`, name: d.season, year: d.year, ratio: (d.value / dowFactors[d.dow - 1]) / base });
     });
+    return { entries, absorbed, longKeys };
+  }
+
+  function calculateSeasonWeights(series, dowFactors, cfg, pre) {
+    const { entries, absorbed, longKeys } = pre || collectSeasonEntries(series, dowFactors);
     const out = groupFactors(entries, cfg, 'season');
     absorbed.forEach((n, k) => {
       const key = `season:${k}`;
@@ -302,6 +325,82 @@
       }
     });
     return out;
+  }
+
+
+  /* ───────── Selección automática de encogimiento (k) y mínimo de días ─────────
+     Para cada tipo (festivos, eventos, temporadas) y canal se predice cada año dejándolo fuera ("un año fuera") con el
+     historial de los demás años, y se mide cuánto se equivoca cada combinación. Solo se cambia lo actual si la mejora es clara
+     y hay datos suficientes; si no, se conserva lo actual. */
+  const NO_ADJUST_K = 1e9;               // k enorme = el factor queda en 1 (no ajustar)
+  const TUNE_K = [0.5, 1, 2, 6, NO_ADJUST_K];
+  const TUNE_MIN = [1, 2, 3];
+  const TUNE_LABEL = { holiday: 'Festivos', event: 'Eventos', season: 'Temporadas' };
+
+  function tuneOne(entries, type, cfg) {
+    const def = paramsFor(type, cfg);
+    const specific = entries.filter((e) => e.key !== 'holiday:*');
+    const general = entries.filter((e) => e.key === 'holiday:*');
+    const years = [...new Set(specific.map((e) => e.year))].sort();
+    const base = { type, label: TUNE_LABEL[type], k: def.k, minSamples: def.min, defaultK: def.k, defaultMin: def.min, changed: false, years, nObs: 0, table: [], maeDefault: null, maeNeutral: null, maeChosen: null };
+    if (years.length < 2) return { ...base, reason: 'Solo hay un año con este tipo de días: no se puede probar. Se usa lo configurado.' };
+    const bounds = cfg.eventFactorBounds;
+    const byKey = new Map();
+    specific.forEach((e) => { if (!byKey.has(e.key)) byKey.set(e.key, []); byKey.get(e.key).push(e); });
+    const center = (arr) => W().robustCenter(arr.map((e) => e.ratio), cfg.smoothing);
+    const predict = (others, genOthers, k, min) => {
+      if (others.length >= min && others.length) return W().clamp(W().shrink(center(others), others.length, k), bounds);
+      if (type === 'holiday' && genOthers.length >= min && genOthers.length) return W().clamp(W().shrink(center(genOthers), genOthers.length, k), bounds);
+      return 1;
+    };
+    const grid = [];
+    TUNE_K.forEach((k) => TUNE_MIN.forEach((m) => grid.push({ k, min: m, err: 0, yr: {} })));
+    if (!grid.some((c) => c.k === def.k && c.min === def.min)) grid.push({ k: def.k, min: def.min, err: 0, yr: {} });
+    const yearsWithObs = new Set();
+    let neutral = 0, n = 0;
+    years.forEach((y) => {
+      const genOthers = general.filter((e) => e.year !== y);
+      byKey.forEach((arr) => {
+        const obs = arr.filter((e) => e.year === y);
+        if (!obs.length) return;
+        const others = arr.filter((e) => e.year !== y);
+        obs.forEach((o) => { neutral += Math.abs(o.ratio - 1); n += 1; });
+        yearsWithObs.add(y);
+        grid.forEach((c) => {
+          const pr = predict(others, genOthers, c.k, c.min);
+          obs.forEach((o) => { const e = Math.abs(o.ratio - pr); c.err += e; c.yr[y] = (c.yr[y] || 0) + e; });
+        });
+      });
+    });
+    if (!n) return { ...base, reason: 'No hay días comparables entre años.' };
+    grid.forEach((c) => { c.mae = c.err / n; });
+    const d0 = grid.find((c) => c.k === def.k && c.min === def.min);
+    let best = grid[0]; grid.forEach((c) => { if (c.mae < best.mae - 1e-12) best = c; });
+    const table = grid.map((c) => ({ k: c.k, min: c.min, mae: c.mae })).sort((a, b) => a.mae - b.mae);
+    const minObs = cfg.tuneMinObs != null ? cfg.tuneMinObs : 12, margin = cfg.tuneMargin != null ? cfg.tuneMargin : 0.1;
+    const out = { ...base, nObs: n, table, maeDefault: d0.mae, maeNeutral: neutral / n, maeChosen: d0.mae };
+    if (n < minObs) return { ...out, reason: `Solo ${n} días para probar (mínimo ${minObs}). Se usa lo configurado.` };
+    /* Para cambiar lo configurado: mejora relativa clara Y que gane en la mayoría de los años probados (evita decidir por un solo año). */
+    const ys = [...yearsWithObs];
+    const sorted = grid.slice().sort((a, b) => a.mae - b.mae);
+    const pick = sorted.find((c) => c !== d0 && d0.mae - c.mae >= Math.max(0.02, margin * d0.mae)
+      && ys.filter((y) => (c.yr[y] || 0) <= (d0.yr[y] || 0) + 1e-12).length * 2 > ys.length);
+    if (pick) {
+      return { ...out, k: pick.k, minSamples: pick.min, changed: true, maeChosen: pick.mae, yearsTested: ys.length,
+        reason: `Error ${pick.mae.toFixed(2)} con k = ${pick.k >= NO_ADJUST_K ? 'sin ajuste' : pick.k} y mínimo ${pick.min}, contra ${d0.mae.toFixed(2)} con lo configurado; gana en la mayoría de los años.` };
+    }
+    return { ...out, reason: best.mae < d0.mae ? 'Hay una mejora pequeña o poco consistente entre años; no se cambia lo configurado.' : 'Lo configurado ya está entre lo mejor; no se cambia.' };
+  }
+
+  /** Devuelve la configuración con los valores elegidos y el detalle de la prueba. */
+  function autoTune(entriesByType, cfg) {
+    const tuned = { ...cfg }, detail = {};
+    Object.entries(entriesByType).forEach(([type, entries]) => {
+      const r = tuneOne(entries, type, cfg);
+      detail[type] = r;
+      if (r.changed) { tuned[`${type}ShrinkageK`] = r.k; tuned[`${type}MinSamples`] = r.minSamples; }
+    });
+    return { cfg: tuned, detail };
   }
 
   function calculateMetricAssumptions(series, cfg) {
@@ -345,8 +444,15 @@
     const monthly = calculateMonthlyWeights(series, cfg);
     const dayOfWeek = calculateDayOfWeekWeights(series, baselines, cfg);
     const calendar = calculateDayOfMonthWeights(series, baselines, dayOfWeek.factors, cfg);
-    const events = calculateEventWeights(series, baselines, dayOfWeek.factors, cfg);
-    const seasons = calculateSeasonWeights(series, dayOfWeek.factors, cfg);
+    const evEntries = collectEventEntries(series, baselines, dayOfWeek.factors);
+    const seasonPre = collectSeasonEntries(series, dayOfWeek.factors);
+    let cfgUsed = cfg, tuning = { mode: 'manual', detail: {} };
+    if (cfg.tuneMode !== 'manual') {
+      const t = autoTune({ holiday: evEntries.hol, event: evEntries.ev, season: seasonPre.entries }, cfg);
+      cfgUsed = t.cfg; tuning = { mode: 'auto', detail: t.detail };
+    }
+    const events = calculateEventWeights(series, baselines, dayOfWeek.factors, cfgUsed, evEntries);
+    const seasons = calculateSeasonWeights(series, dayOfWeek.factors, cfgUsed, seasonPre);
     const metrics = calculateMetricAssumptions(series, cfg);
     const years = [...new Set(series.map((d) => d.year))].sort();
     return {
@@ -357,7 +463,7 @@
       sources: { historical: series.filter((d) => d.src === 'historical').length, actual: series.filter((d) => d.src === 'actual').length },
       years,
       sufficiency: W().confidenceFrom(monthly.yearsUsed.length, cfg.yearThresholds),
-      monthly, dayOfWeek, calendar, events, seasons, metrics,
+      monthly, dayOfWeek, calendar, events, seasons, metrics, tuning,
       outliersDetected: dayOfWeek.outliers + Object.values(events).reduce((a, e) => a + e.outliers, 0)
     };
   }
@@ -401,6 +507,6 @@
   FP.seasonality = {
     dailySeries, monthBaselines, calculateMonthlyWeights, calculateDayOfWeekWeights, calculateDayOfMonthWeights,
     calculateEventWeights, calculateSeasonWeights, calculateMetricAssumptions,
-    sourceRecords, resolvePeriod, buildChannelProfile, buildProfiles, effectiveConfig, keyOf
+    autoTune, tuneOne, NO_ADJUST_K, paramsFor, sourceRecords, resolvePeriod, buildChannelProfile, buildProfiles, effectiveConfig, keyOf
   };
 })(typeof window !== 'undefined' ? window : globalThis);

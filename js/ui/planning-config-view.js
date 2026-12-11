@@ -47,6 +47,11 @@
         <div class="field field--check"><label><input type="checkbox" data-action="plan-setting" data-key="includeActualHistory" ${cfg.includeActualHistory !== false ? 'checked' : ''}>
           Usar también la venta real cargada como historia</label>
           <span class="field__hint">Suma la Venta real de años anteriores al planeado (días cerrados) al Histórico. Si un día está en los dos, gana la Venta real.</span></div>
+        <div class="field"><label for="pc-tune">Encogimiento y mínimo de días</label>
+          <select id="pc-tune" data-action="plan-setting" data-key="tuneMode">
+            <option value="auto" ${cfg.tuneMode !== 'manual' ? 'selected' : ''}>Automático (se prueba y se elige solo)</option>
+            <option value="manual" ${cfg.tuneMode === 'manual' ? 'selected' : ''}>Manual (los valores de abajo)</option></select>
+          <span class="field__hint">Automático: por canal, con tus datos, se prueba qué k y mínimo de días predicen mejor festivos, eventos y temporadas y se usa el mejor si la mejora es clara. Se recalcula solo al cambiar datos. Detalle en Estacionalidad.</span></div>
         <div class="field"><label for="pc-smooth">Método de suavizado</label>
           <select id="pc-smooth" data-action="plan-setting" data-key="smoothing">
             ${Object.entries(FP.seasonalityView.SMOOTH).map(([k, l]) => `<option value="${k}" ${k === cfg.smoothing ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
@@ -57,6 +62,8 @@
         ${numberField('pc-min', 'Número mínimo de muestras', cfg.minSamples, { key: 'minSamples', min: 1, hint: 'Por grupo (evento, temporada, día del mes).' })}
         ${numberField('pc-mad', 'Umbral de extremos (k)', cfg.outlierMadK, { key: 'outlierMadK', min: 1, step: 0.5, hint: 'k × MAD × 1.4826 desde la mediana.' })}
         ${numberField('pc-shrink', 'Encogimiento (k)', cfg.shrinkageK, { key: 'shrinkageK', min: 0, hint: 'Más alto = factores con pocas muestras más cerca de 1.' })}
+        ${numberField('pc-hmin', 'Festivos: mínimo de días', cfg.holidayMinSamples, { key: 'holidayMinSamples', min: 1, hint: 'Un festivo con menos días usa el factor de Festivo (general).' })}
+        ${numberField('pc-hshrink', 'Festivos: encogimiento (k)', cfg.holidayShrinkageK, { key: 'holidayShrinkageK', min: 0, hint: 'Solo festivos. Eventos y temporadas usan el k de arriba.' })}
         ${numberField('pc-cov', 'Cobertura mínima por mes (%)', Math.round(cfg.monthMinCoverage * 100), { key: 'monthMinCoverage', min: 1, max: 100, hint: 'Para que un año cuente como completo.' })}
       </div>
       <h3 class="h4">Intensidad de cada componente (0 a 1)</h3>

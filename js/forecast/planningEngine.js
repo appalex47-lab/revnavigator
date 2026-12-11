@@ -562,7 +562,7 @@
         conversion_rate: m.assumptions ? { value: m.assumptions.conversionRate.value, source: m.assumptions.conversionRate.source } : null
       }))])),
       confidence: W().worstConfidence(usedConf),
-      settings: { smoothing: cfg.smoothing, outlierMadK: cfg.outlierMadK, minSamples: cfg.minSamples, shrinkageK: cfg.shrinkageK,
+      settings: { smoothing: cfg.smoothing, outlierMadK: cfg.outlierMadK, minSamples: cfg.minSamples, shrinkageK: cfg.shrinkageK, holidayMinSamples: cfg.holidayMinSamples, holidayShrinkageK: cfg.holidayShrinkageK,
         calendarEvidenceZ: cfg.calendarEvidenceZ, eventFactorBounds: cfg.eventFactorBounds, monthMinCoverage: cfg.monthMinCoverage,
         historicalPeriod: cfg.historicalPeriod, includeActualHistory: cfg.includeActualHistory !== false,
         standardShape: cfg.standardShape, generalAov: cfg.generalAov },
