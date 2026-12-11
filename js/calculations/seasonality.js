@@ -114,6 +114,13 @@
 
   /* ---------- Componentes ---------- */
 
+  /** Junta el índice de un mes de varios años. robust = lo de siempre; mean = promedio simple; recent = el año más reciente pesa la mitad. */
+  function combineYears(arr, method, cfg) {
+    if (method === 'mean') return W().mean(arr);
+    if (method === 'recent' && arr.length >= 2) return 0.5 * arr[arr.length - 1] + 0.5 * W().mean(arr.slice(0, -1));
+    return arr.length >= 3 ? W().robustCenter(arr, cfg.smoothing) : W().mean(arr);
+  }
+
   function calculateMonthlyWeights(series, cfg) {
     const byYear = new Map();
     series.forEach((d) => {
@@ -136,7 +143,7 @@
       const tot = est.reduce((a, b) => a + b, 0);
       return { year: y, index: avg.map((a) => (avgMean ? a / avgMean : null)), share: est.map((e) => (tot ? e / tot : null)) };
     });
-    const combine = (arr) => (arr.length >= 3 ? W().robustCenter(arr, cfg.smoothing) : W().mean(arr));
+    const combine = (arr) => combineYears(arr, cfg.monthlyMethod, cfg);
     const confidence = W().confidenceFrom(complete.length, cfg.yearThresholds);
     const index = Array.from({ length: 12 }, (_, i) => (perYear.length ? combine(perYear.map((p) => p.index[i])) : null));
     const histShare = Array.from({ length: 12 }, (_, i) => (perYear.length ? W().mean(perYear.map((p) => p.share[i])) : null));
@@ -160,11 +167,26 @@
     });
     const samples = groups.map((g) => g.length);
     const outliers = groups.reduce((a, g) => a + W().countOutliers(g, cfg.outlierMadK), 0);
-    const raw = groups.map((g) => (g.length >= cfg.minSamples ? W().robustCenter(g, cfg.smoothing) : null));
+    const raw = groups.map((g) => (g.length >= cfg.minSamples ? W().robustCenter(g, cfg.dowSmoothing || cfg.smoothing) : null));
     const available = raw.every((f) => f !== null);
     const confidence = available ? W().confidenceFrom(Math.min(...samples), cfg.sampleThresholds.dayOfWeek) : 'insufficient';
     const factors = available ? W().normalizeToMeanOne(raw) : Array(7).fill(1);
     return { available, confidence, factors, raw, samples, outliers };
+  }
+
+  /** Factores por día del mes a partir de las razones por día (z = evidencia mínima en errores estándar, k = encogimiento). */
+  function domFactorsFromGroups(groups, cfg, z, k) {
+    const samples = groups.map((g) => g.length);
+    const raw = groups.map((g) => (g.length >= cfg.minSamples ? W().robustCenter(g, cfg.smoothing) : null));
+    const se = groups.map((g) => W().robustStdError(g));
+    const significant = raw.map((f, i) => f !== null && se[i] !== null &&
+      Math.abs(f - 1) >= cfg.calendarMinEffect && Math.abs(f - 1) > z * se[i]);
+    let factors = raw.map((f, i) => (significant[i] ? W().shrink(f, samples[i], k) : 1));
+    // Renormalizar para que el promedio de días 1–28 (presentes en todo mes) sea 1
+    const m = W().mean(factors.slice(0, 28));
+    if (m) factors = factors.map((f) => f / m);
+    const available = raw.slice(0, 28).every((f) => f !== null);
+    return { samples, raw, se, significant, factors, available };
   }
 
   function calculateDayOfMonthWeights(series, baselines, dowFactors, cfg) {
@@ -173,17 +195,9 @@
       const b = baselines.get(ymKey(d));
       if (d.regular && b > 0) groups[d.dom - 1].push(d.value / (b * dowFactors[d.dow - 1]));
     });
-    const samples = groups.map((g) => g.length);
-    const raw = groups.map((g) => (g.length >= cfg.minSamples ? W().robustCenter(g, cfg.smoothing) : null));
-    const se = groups.map((g) => W().robustStdError(g));
-    const significant = raw.map((f, i) => f !== null && se[i] !== null &&
-      Math.abs(f - 1) >= cfg.calendarMinEffect && Math.abs(f - 1) > cfg.calendarEvidenceZ * se[i]);
-    let factors = raw.map((f, i) => (significant[i] ? W().shrink(f, samples[i], cfg.shrinkageK) : 1));
-    // Renormalizar para que el promedio de días 1–28 (presentes en todo mes) sea 1
-    const m = W().mean(factors.slice(0, 28));
-    if (m) factors = factors.map((f) => f / m);
+    const k = cfg.calendarShrinkageK != null ? cfg.calendarShrinkageK : cfg.shrinkageK;
+    const { samples, raw, se, significant, factors, available } = domFactorsFromGroups(groups, cfg, cfg.calendarEvidenceZ, k);
     const minN = Math.min(...samples.slice(0, 28));
-    const available = raw.slice(0, 28).every((f) => f !== null);
     const segment = (days) => W().mean(days.map((d) => factors[d - 1]));
     return {
       available, confidence: available ? W().confidenceFrom(minN, cfg.sampleThresholds.calendar) : 'insufficient',
@@ -342,7 +356,8 @@
     const specific = entries.filter((e) => e.key !== 'holiday:*');
     const general = entries.filter((e) => e.key === 'holiday:*');
     const years = [...new Set(specific.map((e) => e.year))].sort();
-    const base = { type, label: TUNE_LABEL[type], k: def.k, minSamples: def.min, defaultK: def.k, defaultMin: def.min, changed: false, years, nObs: 0, table: [], maeDefault: null, maeNeutral: null, maeChosen: null };
+    const kTxt = (k, m) => `k = ${k >= NO_ADJUST_K ? 'sin ajuste' : k} · mínimo ${m} días`;
+    const base = { type, label: TUNE_LABEL[type], valueText: kTxt(def.k, def.min), k: def.k, minSamples: def.min, defaultK: def.k, defaultMin: def.min, changed: false, years, nObs: 0, table: [], maeDefault: null, maeNeutral: null, maeChosen: null };
     if (years.length < 2) return { ...base, reason: 'Solo hay un año con este tipo de días: no se puede probar. Se usa lo configurado.' };
     const bounds = cfg.eventFactorBounds;
     const byKey = new Map();
@@ -386,7 +401,7 @@
     const pick = sorted.find((c) => c !== d0 && d0.mae - c.mae >= Math.max(0.02, margin * d0.mae)
       && ys.filter((y) => (c.yr[y] || 0) <= (d0.yr[y] || 0) + 1e-12).length * 2 > ys.length);
     if (pick) {
-      return { ...out, k: pick.k, minSamples: pick.min, changed: true, maeChosen: pick.mae, yearsTested: ys.length,
+      return { ...out, k: pick.k, minSamples: pick.min, valueText: kTxt(pick.k, pick.min), changed: true, maeChosen: pick.mae, yearsTested: ys.length,
         reason: `Error ${pick.mae.toFixed(2)} con k = ${pick.k >= NO_ADJUST_K ? 'sin ajuste' : pick.k} y mínimo ${pick.min}, contra ${d0.mae.toFixed(2)} con lo configurado; gana en la mayoría de los años.` };
     }
     return { ...out, reason: best.mae < d0.mae ? 'Hay una mejora pequeña o poco consistente entre años; no se cambia lo configurado.' : 'Lo configurado ya está entre lo mejor; no se cambia.' };
@@ -401,6 +416,101 @@
       if (r.changed) { tuned[`${type}ShrinkageK`] = r.k; tuned[`${type}MinSamples`] = r.minSamples; }
     });
     return { cfg: tuned, detail };
+  }
+
+
+  /* ───────── Fase 2: día de la semana, día del mes y peso mensual ───────── */
+  const SMOOTH_LABEL = { winsorized_mean: 'Media winsorizada', trimmed_mean: 'Media recortada', median: 'Mediana', none: 'Sin suavizado' };
+  const MONTHLY_LABEL = { robust: 'Promedio robusto de los años', mean: 'Promedio simple', recent: 'Año más reciente pesa la mitad' };
+
+  /** Corre los años "uno fuera" para una lista de candidatos y devuelve el detalle y la decisión. */
+  function runFoldTune({ type, label, years, grid, def, foldFn, cfg, minObs, valueText, apply, floorAbs = 0.005, extra = {} }) {
+    const base = { type, label, changed: false, years, nObs: 0, table: [], maeDefault: null, maeNeutral: null, maeChosen: null, valueText: valueText(def), apply: null, ...extra };
+    let n = 0, neutral = 0; const ys = [];
+    years.forEach((y) => {
+      const f = foldFn(y);
+      if (!f || !f.obs.length) return;
+      ys.push(y);
+      f.obs.forEach((o) => { neutral += Math.abs(o.ratio - 1); n += 1; });
+      grid.forEach((c) => {
+        const pr = f.predictor(c);
+        f.obs.forEach((o) => { const e = Math.abs(o.ratio - pr(o)); c.err = (c.err || 0) + e; c.yr = c.yr || {}; c.yr[y] = (c.yr[y] || 0) + e; });
+      });
+    });
+    if (ys.length < 2 || !n) return { ...base, reason: 'Se necesitan al menos 2 años con datos para probar. Se usa lo configurado.' };
+    grid.forEach((c) => { c.mae = c.err / n; });
+    const d0 = grid.find(def.match);
+    const table = grid.map((c) => ({ text: valueText(c), mae: c.mae })).sort((a, b) => a.mae - b.mae);
+    const out = { ...base, nObs: n, table, maeDefault: d0.mae, maeNeutral: neutral / n, maeChosen: d0.mae, yearsTested: ys.length };
+    if (n < minObs) return { ...out, reason: `Solo ${n} datos para probar (mínimo ${minObs}). Se usa lo configurado.` };
+    const margin = cfg.tuneMargin != null ? cfg.tuneMargin : 0.1;
+    const pick = grid.slice().sort((a, b) => a.mae - b.mae).find((c) => c !== d0 && d0.mae - c.mae >= Math.max(floorAbs, margin * d0.mae)
+      && ys.filter((y) => (c.yr[y] || 0) <= (d0.yr[y] || 0) + 1e-12).length * 2 > ys.length);
+    if (!pick) return { ...out, reason: 'Lo configurado ya es de lo mejor o la mejora es pequeña o inconsistente entre años; no se cambia.' };
+    return { ...out, changed: true, valueText: valueText(pick), maeChosen: pick.mae, apply: pick,
+      reason: `Error ${pick.mae.toFixed(3)} contra ${d0.mae.toFixed(3)} con lo configurado; gana en la mayoría de los años.` };
+  }
+
+  function tuneDow(series, baselines, cfg) {
+    const years = [...new Set(series.map((d) => d.year))].sort();
+    const cur = cfg.dowSmoothing || cfg.smoothing;
+    const grid = Object.keys(SMOOTH_LABEL).map((sm) => ({ sm }));
+    const reg = series.filter((d) => d.regular && baselines.get(ymKey(d)) > 0).map((d) => ({ year: d.year, dow: d.dow, ratio: d.value / baselines.get(ymKey(d)) }));
+    return runFoldTune({
+      type: 'dow', label: 'Día de la semana', years, grid, def: { sm: cur, match: (c) => c.sm === cur }, cfg, minObs: 200,
+      valueText: (c) => SMOOTH_LABEL[c.sm],
+      foldFn: (y) => {
+        const groups = Array.from({ length: 7 }, () => []);
+        reg.forEach((o) => { if (o.year !== y) groups[o.dow - 1].push(o.ratio); });
+        if (groups.some((g) => g.length < cfg.minSamples)) return null;
+        return { obs: reg.filter((o) => o.year === y), predictor: (c) => {
+          const f = W().normalizeToMeanOne(groups.map((g) => W().robustCenter(g, c.sm)));
+          return (o) => f[o.dow - 1];
+        } };
+      }
+    });
+  }
+
+  function tuneDom(series, baselines, dowFactors, cfg) {
+    const years = [...new Set(series.map((d) => d.year))].sort();
+    const curK = cfg.calendarShrinkageK != null ? cfg.calendarShrinkageK : cfg.shrinkageK, curZ = cfg.calendarEvidenceZ;
+    const grid = [];
+    [1, 2, 3, NO_ADJUST_K].forEach((z) => [1, 6].forEach((k) => grid.push({ z, k })));
+    if (!grid.some((c) => c.z === curZ && c.k === curK)) grid.push({ z: curZ, k: curK });
+    const reg = series.filter((d) => d.regular && baselines.get(ymKey(d)) > 0)
+      .map((d) => ({ year: d.year, dom: d.dom, ratio: d.value / (baselines.get(ymKey(d)) * dowFactors[d.dow - 1]) }));
+    return runFoldTune({
+      type: 'dom', label: 'Día del mes', years, grid, def: { z: curZ, k: curK, match: (c) => c.z === curZ && c.k === curK }, cfg, minObs: 300,
+      valueText: (c) => (c.z >= NO_ADJUST_K ? 'Sin factor por día del mes' : `Evidencia z = ${c.z} · k = ${c.k}`),
+      foldFn: (y) => {
+        const groups = Array.from({ length: 31 }, () => []);
+        reg.forEach((o) => { if (o.year !== y) groups[o.dom - 1].push(o.ratio); });
+        return { obs: reg.filter((o) => o.year === y), predictor: (c) => {
+          const r = domFactorsFromGroups(groups, cfg, c.z, c.k);
+          return (o) => (r.available ? r.factors[o.dom - 1] : 1);
+        } };
+      }
+    });
+  }
+
+  function tuneMonthly(monthly, cfg) {
+    const per = monthly.perYear || [];
+    const cur = cfg.monthlyMethod || 'robust';
+    const base = { type: 'monthly', label: 'Peso mensual', changed: false, years: per.map((p) => p.year), nObs: 0, table: [], maeDefault: null, maeNeutral: null, maeChosen: null, valueText: MONTHLY_LABEL[cur], apply: null };
+    if (per.length < 3) return { ...base, reason: `Se probará cuando haya 3 años completos (hoy hay ${per.length}). Se usa lo configurado.` };
+    const grid = Object.keys(MONTHLY_LABEL).map((m) => ({ m }));
+    return runFoldTune({
+      type: 'monthly', label: 'Peso mensual', years: per.map((p) => p.year), grid, def: { m: cur, match: (c) => c.m === cur }, cfg, minObs: 24, floorAbs: 0.003,
+      valueText: (c) => MONTHLY_LABEL[c.m],
+      foldFn: (y) => {
+        const others = per.filter((p) => p.year !== y), tgt = per.find((p) => p.year === y);
+        if (others.length < 2) return null;
+        return { obs: tgt.index.map((v, i) => ({ ratio: v, i })), predictor: (c) => {
+          const f = W().normalizeToMeanOne(Array.from({ length: 12 }, (_, i) => combineYears(others.map((p) => p.index[i]), c.m, cfg)));
+          return (o) => f[o.i];
+        } };
+      }
+    });
   }
 
   function calculateMetricAssumptions(series, cfg) {
@@ -441,15 +551,28 @@
     const period = resolvePeriod(cfg, targetYear);
     const series = dailySeries(records, channel, period);
     const baselines = monthBaselines(series);
-    const monthly = calculateMonthlyWeights(series, cfg);
-    const dayOfWeek = calculateDayOfWeekWeights(series, baselines, cfg);
-    const calendar = calculateDayOfMonthWeights(series, baselines, dayOfWeek.factors, cfg);
+    const auto = cfg.tuneMode !== 'manual';
+    const detail = {};
+    let cfgUsed = cfg;
+    let monthly = calculateMonthlyWeights(series, cfgUsed);
+    if (auto) {
+      const tm = tuneMonthly(monthly, cfgUsed); detail.monthly = tm;
+      if (tm.changed) { cfgUsed = { ...cfgUsed, monthlyMethod: tm.apply.m }; monthly = calculateMonthlyWeights(series, cfgUsed); }
+      const td = tuneDow(series, baselines, cfgUsed); detail.dow = td;
+      if (td.changed) cfgUsed = { ...cfgUsed, dowSmoothing: td.apply.sm };
+    }
+    const dayOfWeek = calculateDayOfWeekWeights(series, baselines, cfgUsed);
+    if (auto) {
+      const tc = tuneDom(series, baselines, dayOfWeek.factors, cfgUsed); detail.dom = tc;
+      if (tc.changed) cfgUsed = { ...cfgUsed, calendarEvidenceZ: tc.apply.z, calendarShrinkageK: tc.apply.k };
+    }
+    const calendar = calculateDayOfMonthWeights(series, baselines, dayOfWeek.factors, cfgUsed);
     const evEntries = collectEventEntries(series, baselines, dayOfWeek.factors);
     const seasonPre = collectSeasonEntries(series, dayOfWeek.factors);
-    let cfgUsed = cfg, tuning = { mode: 'manual', detail: {} };
-    if (cfg.tuneMode !== 'manual') {
-      const t = autoTune({ holiday: evEntries.hol, event: evEntries.ev, season: seasonPre.entries }, cfg);
-      cfgUsed = t.cfg; tuning = { mode: 'auto', detail: t.detail };
+    let tuning = { mode: 'manual', detail: {} };
+    if (auto) {
+      const t = autoTune({ holiday: evEntries.hol, event: evEntries.ev, season: seasonPre.entries }, cfgUsed);
+      cfgUsed = t.cfg; tuning = { mode: 'auto', detail: { ...t.detail, ...detail } };
     }
     const events = calculateEventWeights(series, baselines, dayOfWeek.factors, cfgUsed, evEntries);
     const seasons = calculateSeasonWeights(series, dayOfWeek.factors, cfgUsed, seasonPre);
@@ -507,6 +630,6 @@
   FP.seasonality = {
     dailySeries, monthBaselines, calculateMonthlyWeights, calculateDayOfWeekWeights, calculateDayOfMonthWeights,
     calculateEventWeights, calculateSeasonWeights, calculateMetricAssumptions,
-    autoTune, tuneOne, NO_ADJUST_K, paramsFor, sourceRecords, resolvePeriod, buildChannelProfile, buildProfiles, effectiveConfig, keyOf
+    autoTune, tuneOne, tuneDow, tuneDom, tuneMonthly, NO_ADJUST_K, paramsFor, sourceRecords, resolvePeriod, buildChannelProfile, buildProfiles, effectiveConfig, keyOf
   };
 })(typeof window !== 'undefined' ? window : globalThis);

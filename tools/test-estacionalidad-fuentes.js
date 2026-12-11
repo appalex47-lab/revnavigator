@@ -119,4 +119,28 @@ const f1 = S.buildChannelProfile([...evTest, ...year('historical', 2025, (d) => 
 const f2 = S.buildChannelProfile([...evTest, ...year('historical', 2025, (d) => (d === iso(2025, 5, 15) ? { mult: 1.5, event: 'Hot Sale' } : {}))], 'ecommerce', cfgDebil, 2027).events['event:hot sale'];
 t('eventShrinkageK propio por tipo: k bajo deja el factor cerca de lo observado y «sin ajuste» lo deja en 1', f1.applied && f1.factor > 1.3 && Math.abs(f2.factor - 1) < 1e-6, { f1: f1.factor, f2: f2.factor });
 
+// 8) fase 2: día de la semana, día del mes y peso mensual
+const ruidoAnio = (y, sd) => { const out = []; for (let d = new Date(Date.UTC(y, 0, 1)); d.getUTCFullYear() === y; d = new Date(d.getTime() + 86400000)) out.push(rec('historical', iso(y, d.getUTCMonth() + 1, d.getUTCDate()), 100 * (1 + (rnd() - 0.5) * sd))); return out; };
+const sin3 = [...ruidoAnio(2023, 0.4), ...ruidoAnio(2024, 0.4), ...ruidoAnio(2025, 0.4)];
+const pRuido = S.buildChannelProfile(sin3, 'ecommerce', S.effectiveConfig({ calendarEvidenceZ: 0.1, calendarShrinkageK: 0 }), 2026);
+t('día del mes: con puro ruido, aunque sea permisivo, una mejora pequeña (< 10 %) NO cambia nada', !pRuido.tuning.detail.dom.changed, pRuido.tuning.detail.dom);
+// con un efecto real (el día 1 vende el doble) y el factor por día del mes apagado (z enorme), el automático lo enciende
+const conEfecto = [2023, 2024, 2025].flatMap((y) => ruidoAnio(y, 0.2).map((r) => (r.date.endsWith('-01') ? { ...r, metrics: { ...r.metrics, revenue: { ...r.metrics.revenue, value: r.metrics.revenue.value * 2 } } } : r)));
+const pEf = S.buildChannelProfile(conEfecto, 'ecommerce', S.effectiveConfig({ calendarEvidenceZ: 1e9 }), 2026);
+const dm = pEf.tuning.detail.dom;
+t('día del mes: con un efecto real y el factor apagado, el automático lo enciende y baja el error', dm.changed && dm.maeChosen < dm.maeDefault && pEf.calendar.significantDays >= 10, { dm, sig: pEf.calendar.significantDays });
+t('el panel recibe monthly, dow y dom además de festivos, eventos y temporadas', ['monthly', 'dow', 'dom', 'holiday', 'event', 'season'].every((k) => pRuido.tuning.detail[k] && pRuido.tuning.detail[k].valueText), Object.keys(pRuido.tuning.detail));
+const dw = pRuido.tuning.detail.dow;
+t('día de la semana: con datos sin patrón no cambia nada raro y reporta su error', dw.nObs > 200 && dw.maeDefault > 0 && typeof dw.reason === 'string', dw);
+const dw1 = S.buildChannelProfile(ruidoAnio(2025, 0.4), 'ecommerce', cfgA, 2026).tuning.detail.dow;
+t('con un solo año no se prueba día de la semana', !dw1.changed && /2 años/.test(dw1.reason), dw1);
+const mo2 = S.buildChannelProfile([...ruidoAnio(2024, 0.2), ...ruidoAnio(2025, 0.2)], 'ecommerce', cfgA, 2026).tuning.detail.monthly;
+t('peso mensual con menos de 3 años completos: se avisa que se probará después', !mo2.changed && /3 años completos/.test(mo2.reason), mo2);
+const cuatro = [...ruidoAnio(2021, 0.2), ...ruidoAnio(2022, 0.2), ...ruidoAnio(2023, 0.2), ...ruidoAnio(2024, 0.2)];
+const mo = S.buildChannelProfile(cuatro, 'ecommerce', cfgA, 2026).tuning.detail.monthly;
+t('peso mensual con 4 años completos sí se prueba', mo.nObs >= 24 && mo.maeDefault > 0 && mo.table.length === 3, mo);
+const mMean = S.buildChannelProfile(cuatro, 'ecommerce', S.effectiveConfig({ tuneMode: 'manual', monthlyMethod: 'mean' }), 2026).monthly.index;
+const mRob = S.buildChannelProfile(cuatro, 'ecommerce', S.effectiveConfig({ tuneMode: 'manual' }), 2026).monthly.index;
+t('el método mensual configurado cambia el índice (promedio simple ≠ robusto)', mMean.some((v, i) => Math.abs(v - mRob[i]) > 1e-9));
+
 console.log(bad ? `${bad} falla(s)` : 'Todo bien'); process.exit(bad ? 1 : 0);
