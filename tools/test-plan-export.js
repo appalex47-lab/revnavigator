@@ -64,14 +64,15 @@ t('los meses traen pedidos y sesiones del año base', A.monthly[0].byChannel.eco
 /* ---------- 3) Excel ---------- */
 const book = PE.buildPlanBook(B, { name: 'Prueba', generatedAt: '2026-10-05' });
 const names = book.sheets.map((s) => s.name);
-t('hojas: Resumen, Meta por mes, 4 canales, Supuestos', JSON.stringify(names) === JSON.stringify(['Resumen', 'Meta por mes', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas', 'Supuestos']), names);
+t('hojas: Cómo leer, Resumen, Meta por mes, 4 canales', JSON.stringify(names) === JSON.stringify(['Cómo leer', 'Resumen', 'Meta por mes', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas']), names);
+const SH = (nm, b = book) => b.sheets.find((x) => x.name === nm);
 const cells = (sh) => sh.rows.flat().filter((c) => c !== null && c !== undefined);
 const txt = (sh) => cells(sh).map((c) => (typeof c === 'object' ? c.v : c)).join('|');
-t('«Meta por mes» trae las dos versiones y la diferencia', /Como hoy/.test(txt(book.sheets[1])) && /Versión 2/.test(txt(book.sheets[1])) && /Diferencia/.test(txt(book.sheets[1])));
-const mm = book.sheets[1].rows;
+t('«Meta por mes» trae las dos versiones y la diferencia', /V1 \(como 2026\)/.test(txt(SH('Meta por mes'))) && /V2 \(suavizada\)/.test(txt(SH('Meta por mes'))) && /Diferencia entre versiones/.test(txt(SH('Meta por mes'))));
+const mm = SH('Meta por mes').rows;
 const rowsOf = (label) => { const i = mm.findIndex((r) => r[0] && r[0].v === label); return i; };
 t('el total de cada versión en «Meta por mes» es la meta', (() => { const tot = mm.filter((r) => r[0] && r[0].v === 'Total'); return tot.length === 2 && tot.every((r) => r[5].v === B.meta.total); })());
-const eco = book.sheets[2], ecoTot = eco.rows.find((r) => r[0] && r[0].v === 'Total');
+const eco = SH('Ecommerce'), ecoTot = eco.rows.find((r) => r[0] && r[0].v === 'Total');
 const ecoRow = B.rows.find((r) => r.id === 'ecommerce');
 t('hoja de canal: total de meta hoy y v2 = meta del canal', ecoTot[3].v === ecoRow.meta && ecoTot[4].v === ecoRow.meta);
 t('hoja de canal: 12 meses + total', eco.rows.filter((r) => r[0] && /^(Ene|Feb|Mar|Abr|May|Jun|Jul|Ago|Sep|Oct|Nov|Dic)/.test(typeof r[0] === 'string' ? r[0] : '')).length === 12);
@@ -89,17 +90,24 @@ t('sin datos no exporta', (() => { try { PE.buildPlanBook({ hasData: false }); r
 const cust = Object.fromEntries(IDS.map((id, i) => [id, { orders: 1000 * (i + 1), patientMonths: 800 * (i + 1), newPatients: 200 * (i + 1), reliable: true }]));
 const drv = ctx.FP.projectionDrivers.build(B, { mix: 'even', cust });
 const bookD = PE.buildPlanBook(B, { name: 'Prueba', generatedAt: '2026-10-05', drivers: drv });
-t('con drivers, la hoja «Drivers» va después del Resumen', bookD.sheets.map((x) => x.name).slice(0, 3).join('|') === 'Resumen|Drivers|Meta por mes', bookD.sheets.map((x) => x.name));
-t('sin drivers el libro no cambia (misma lista de hojas)', book.sheets.map((x) => x.name).join('|') === names.join('|') && !names.includes('Drivers'));
-const dtxt = txt(bookD.sheets[1]);
-t('«Drivers» trae total y los 4 canales, y las 7 métricas', ['Total digital', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas'].every((x) => dtxt.includes(x)) && ['Sesiones (tráfico)', 'Ticket promedio', 'Conversión (CR)', 'Pedidos', 'Pacientes nuevos', 'Pacientes recurrentes', 'Venta'].every((x) => dtxt.includes(x)));
-t('«Drivers» dice el reparto del crecimiento y que sesiones = tráfico', /Parejo/.test(dtxt) && /Sesiones y tráfico son lo mismo/.test(dtxt));
-const dv = bookD.sheets[1].rows, tr0 = dv.findIndex((r) => r[0] && r[0].v === 'Total digital'), rev = dv.slice(tr0).find((r) => r[0] === 'Venta');
+t('con motores, la hoja «Motores» va después del Resumen', bookD.sheets.map((x) => x.name).slice(0, 4).join('|') === 'Cómo leer|Resumen|Motores|Meta por mes', bookD.sheets.map((x) => x.name));
+t('sin motores el libro no trae esa hoja', !names.includes('Motores'));
+const dtxt = txt(SH('Motores', bookD));
+t('«Drivers» trae total y los 4 canales, y las 7 métricas', ['Total digital', 'Ecommerce', 'App', 'WhatsApp', 'Llamadas'].every((x) => dtxt.includes(x)) && ['Tráfico', 'Ticket promedio ($)', 'Conversión (%)', 'Pedidos', 'Pacientes nuevos (estimado)', 'Pacientes que repiten (estimado)', 'Venta ($)'].every((x) => dtxt.includes(x)));
+t('«Motores» dice el reparto del crecimiento y la fórmula de la venta', /parejo/.test(dtxt) && /Venta = tráfico × conversión × ticket promedio/.test(dtxt));
+const dv = SH('Motores', bookD).rows, tr0 = dv.findIndex((r) => r[0] && r[0].v === 'Total digital'), rev = dv.slice(tr0).find((r) => r[0] === 'Venta ($)');
 t('«Drivers»: la venta del total es la base, la proyección y la meta', rev[1].v === B.base.total && rev[2].v === B.projection.total && rev[3].v === B.meta.total, rev.slice(1, 4).map((c) => c.v));
-const crr = dv.slice(tr0).find((r) => r[0] === 'Conversión (CR)');
+const crr = dv.slice(tr0).find((r) => r[0] === 'Conversión (%)');
 t('«Drivers»: CR con delta en puntos (sin %)', crr[4].v === null && typeof crr[5].v === 'number');
 t('«Drivers»: el CR va con 2 decimales (0.00 %) para ver 1.53 → 1.66', crr[1].f === 'pct2' && crr[2].f === 'pct2' && crr[3].f === 'pct2');
-t('«Drivers» sin libro de clientes deja pacientes vacíos', (() => { const b = PE.buildPlanBook(B, { drivers: ctx.FP.projectionDrivers.build(B, {}) }), r = b.sheets[1].rows.find((x) => x[0] === 'Pacientes nuevos (estimado)'); return r && r[1].v === null; })());
+t('«Drivers» sin libro de clientes deja pacientes vacíos', (() => { const b = PE.buildPlanBook(B, { drivers: ctx.FP.projectionDrivers.build(B, {}) }), r = b.sheets.find((x) => x.name === 'Motores').rows.find((x) => x[0] === 'Pacientes nuevos (estimado)'); return r && r[1].v === null; })());
+/* ---------- lenguaje claro ---------- */
+const all = book.sheets.map(txt).join('|') + '|' + bookD.sheets.map(txt).join('|');
+t('lenguaje claro: sin jerga ni anglicismos sueltos (share, gap, performa, AOV, drivers)', !/\b(share|gap|performa|AOV|drivers?)\b/i.test(all), (all.match(/\b(share|gap|performa|AOV|drivers?)\b/gi) || []).slice(0, 5));
+t('lenguaje claro: «Cómo leer» trae glosario de brecha, tráfico, conversión, ticket y puntos porcentuales', ['Brecha', 'Tráfico', 'Conversión', 'Ticket promedio', 'Puntos porcentuales'].every((w) => SH('Cómo leer').rows.some((r) => r[0] === w)));
+t('lenguaje claro: sin paréntesis dentro de paréntesis', !/\([^()]*\([^()]*\)[^()]*\)/.test(book.sheets.map(txt).join('|').replace(/V1 \(como \d{4}\)|V2 \(suavizada\)/g, 'Vx')));
+t('lenguaje claro: los cambios dicen si son más o menos', /(más|menos|igual) que 2026/.test(txt(SH('Resumen'))));
+t('lenguaje claro: cada nota tiene a lo más ~30 palabras por oración', book.sheets.concat(bookD.sheets).every((x) => x.rows.flat().every((c) => !(c && typeof c === 'object' && (c.f === 'note' || c.f === 'wrap') && typeof c.v === 'string' && c.v.split(/(?<=[.:])\s+/).some((o) => o.split(/\s+/).length > 32)))));
 if (ctx.FP.xlsxWriter) {
   const bytes = ctx.FP.xlsxWriter.build(book);
   t('el libro se arma como .xlsx (ZIP)', bytes.length > 2000 && bytes[0] === 0x50 && bytes[1] === 0x4b);
