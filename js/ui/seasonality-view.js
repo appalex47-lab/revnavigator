@@ -23,19 +23,19 @@
     const esc = H().esc;
     const t = p.tuning;
     if (!t || t.mode !== 'auto') return '<p class="field__hint">Selección automática apagada: se usan los valores de Configuración de planeación.</p>';
-    const kText = (k) => (k >= 1e9 ? 'sin ajuste' : String(k));
-    const rows = Object.values(t.detail).map((r) => `<tr>
+    const ORDER = ['monthly', 'dow', 'dom', 'holiday', 'event', 'season'];
+    const rows = ORDER.filter((k) => t.detail[k]).map((k) => t.detail[k]).map((r) => `<tr>
       <td>${esc(r.label)}</td>
-      <td class="num">${esc(kText(r.k))}</td><td class="num">${F().integer(r.minSamples)}</td>
+      <td>${esc(r.valueText)}</td>
       <td>${r.changed ? '<strong>Cambió</strong>' : 'Igual'}</td>
-      <td class="num">${r.maeDefault == null ? '—' : r.maeDefault.toFixed(2)}</td>
-      <td class="num">${r.maeChosen == null ? '—' : r.maeChosen.toFixed(2)}</td>
-      <td class="num">${r.maeNeutral == null ? '—' : r.maeNeutral.toFixed(2)}</td>
+      <td class="num">${r.maeDefault == null ? '—' : r.maeDefault.toFixed(3)}</td>
+      <td class="num">${r.maeChosen == null ? '—' : r.maeChosen.toFixed(3)}</td>
+      <td class="num">${r.maeNeutral == null ? '—' : r.maeNeutral.toFixed(3)}</td>
       <td class="num">${F().integer(r.nObs)}</td>
       <td>${esc(r.reason)}</td></tr>`).join('');
     return `<details class="tuning"><summary><strong>Selección automática</strong> · qué valores se usaron y por qué</summary>
-      <p class="field__hint">Se predice cada año con los demás y se mide el error (cuánto se aleja el factor de lo que pasó). Solo se cambia lo configurado si mejora claramente y gana en la mayoría de los años. Error «sin ajuste» = usar factor 1. Con pocos años o pocos días la prueba es débil: por eso exige datos mínimos.</p>
-      <div class="table-wrap"><table class="table ds-table"><thead><tr><th>Tipo</th><th class="num">k</th><th class="num">Mín. días</th><th>Decisión</th><th class="num">Error configurado</th><th class="num">Error usado</th><th class="num">Error sin ajuste</th><th class="num">Días probados</th><th>Razón</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
+      <p class="field__hint">Se predice cada año con los demás y se mide el error (cuánto se aleja el factor de lo que pasó). Cubre peso mensual, día de la semana, día del mes, festivos, eventos y temporadas. Solo se cambia lo configurado si mejora claramente y gana en la mayoría de los años. Error «sin ajuste» = usar factor 1. Con pocos años o pocos datos la prueba es débil: por eso exige mínimos.</p>
+      <div class="table-wrap"><table class="table ds-table"><thead><tr><th>Tipo</th><th>Valor usado</th><th>Decisión</th><th class="num">Error configurado</th><th class="num">Error usado</th><th class="num">Error sin ajuste</th><th class="num">Días probados</th><th>Razón</th></tr></thead><tbody>${rows}</tbody></table></div></details>`;
   }
 
   function render(state) {
