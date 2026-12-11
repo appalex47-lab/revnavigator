@@ -306,6 +306,12 @@
       /** Festivos: mínimo de días y encogimiento propios (back-test: k = 1 es el que mejor predice festivos). */
       holidayMinSamples: 2,
       holidayShrinkageK: 1,
+      /** 'auto': por canal se prueba qué encogimiento y mínimo de días predicen mejor (un año fuera cada vez) y se usa el mejor si la mejora es clara.
+       *  'manual': se usan solo los valores de arriba. */
+      tuneMode: 'auto',
+      /** Días mínimos para poder probar, y mejora mínima (relativa, ≥ 0.02 de error) para cambiar lo configurado, y que gane en la mayoría de los años. */
+      tuneMinObs: 12,
+      tuneMargin: 0.1,
       /** Día del mes: solo se aplica si |f − 1| supera z errores estándar (evidencia). */
       calendarEvidenceZ: 2,
       /** …y además el efecto debe ser de al menos este tamaño (1 %). */

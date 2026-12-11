@@ -4884,7 +4884,7 @@
       const num = () => { const v = FP.normalize.normalizeNumber(el.value).value; return v === null || v < 0 ? null : v; };
       if (key === 'useExplicitPlan') s.useExplicitPlan = el.checked;
       else if (key === 'includeActualHistory') s.includeActualHistory = el.checked;
-      else if (key === 'method' || key === 'smoothing') s[key] = el.value;
+      else if (key === 'method' || key === 'smoothing' || key === 'tuneMode') s[key] = el.value;
       else if (key === 'historicalPeriod') s.historicalPeriod = { ...(s.historicalPeriod || C.planning.historicalPeriod), [sub]: el.value || null };
       else if (key === 'componentWeights') {
         const v = num();

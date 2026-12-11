@@ -8,7 +8,7 @@ ctx.globalThis = ctx; ctx.window = undefined; vm.createContext(ctx);
 srcs.forEach((f) => vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f }));
 const FP = ctx.FP, S = FP.seasonality, PE = FP.planning; let bad = 0;
 const t = (n, c, d) => { console.log((c ? '✔ ' : '✘ ') + n + (!c && d !== undefined ? ' — ' + JSON.stringify(d) : '')); if (!c) bad++; };
-const cfg = S.effectiveConfig({});
+const cfg = S.effectiveConfig({ tuneMode: 'manual' });  // las pruebas de abajo fijan k y mínimos; la selección automática se prueba al final
 const iso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 const rec = (type, date, value, extra = {}, observed = true) => ({
   key: `${date}|ecommerce|${type}`, date, channel: 'ecommerce', dayType: extra.event ? 'event' : extra.holiday ? 'holiday' : 'regular', event: null, holiday: null, season: null,
@@ -84,5 +84,39 @@ const vv = ps['season:vacaciones de verano'], calor = ps['season:temporada de ca
 t('una temporada corta (10 días) se compara contra otra temporada del mismo mes y se aplica (antes «No aplica»)', vv.applied && vv.raw > 1.25 && vv.raw < 1.35 && vv.factor > 1.05, vv);
 t('una temporada larga (51 días seguidos) no se aplica por día: ya está en el peso mensual', !calor.applied && /seguidos/.test(calor.note), calor);
 t('la «Cuesta de enero» (todo el mes) tampoco', !cu.applied && cu.note, cu);
+
+
+// 7) selección automática: elige k con un año fuera; se queda con lo configurado si no hay mejora clara o hay pocos datos
+const cfgA = S.effectiveConfig({});
+t('por defecto la selección es automática', cfgA.tuneMode === 'auto' && S.effectiveConfig({ tuneMode: 'manual' }).tuneMode === 'manual');
+let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+const mkEntries = (nGroups, years, f) => { const out = []; for (let g = 0; g < nGroups; g++) for (const y of years) out.push({ key: `holiday:f${g}`, name: `F${g}`, year: y, ratio: f(g, y) }); return out; };
+// festivos con un efecto fijo por festivo (0.3 … 0.9) y casi sin ruido: lo mejor es NO encoger (k bajo)
+const fijo = (g) => 0.3 + 0.06 * g;
+const eFijo = mkEntries(10, [2023, 2024, 2025], (g) => fijo(g) + (rnd() - 0.5) * 0.02);
+eFijo.push(...eFijo.map((e) => ({ ...e, key: 'holiday:*', name: 'Festivo (general)' })));
+const rA = S.tuneOne(eFijo, 'holiday', S.effectiveConfig({ holidayShrinkageK: 6, holidayMinSamples: 3 }));
+t('con efecto estable y k = 6 configurado, el automático baja el encogimiento', rA.changed && rA.k <= 2 && rA.maeChosen < rA.maeDefault, rA);
+// festivos que son puro ruido alrededor de 1: lo mejor es encoger mucho o no ajustar
+const eRuido = mkEntries(10, [2023, 2024, 2025], () => 1 + (rnd() - 0.5) * 1.6);
+eRuido.push(...eRuido.map((e) => ({ ...e, key: 'holiday:*', name: 'Festivo (general)' })));
+const rB = S.tuneOne(eRuido, 'holiday', S.effectiveConfig({ holidayShrinkageK: 0.5, holidayMinSamples: 1, tuneMargin: 0.05 }));
+t('con el margen normal (10 %), una mejora pequeña por ruido NO cambia nada', !S.tuneOne(eRuido, 'holiday', S.effectiveConfig({ holidayShrinkageK: 0.5, holidayMinSamples: 1 })).changed);
+t('con puro ruido y k = 0.5 configurado, el automático sube el encogimiento', rB.changed && rB.k >= 2 && rB.maeChosen < rB.maeDefault, rB);
+t('con un solo año no se puede probar y se conserva lo configurado', !S.tuneOne(eFijo.filter((e) => e.year === 2025), 'holiday', cfgA).changed);
+t('con pocos días para probar se conserva lo configurado', (() => { const r = S.tuneOne(mkEntries(2, [2024, 2025], (g) => fijo(g)), 'holiday', S.effectiveConfig({ holidayShrinkageK: 6 })); return !r.changed && /Solo \d+ días/.test(r.reason); })());
+t('si lo configurado ya es lo mejor no cambia nada', (() => { const r = S.tuneOne(eFijo, 'holiday', S.effectiveConfig({ holidayShrinkageK: 0.5, holidayMinSamples: 2 })); return !r.changed; })());
+// integración: el perfil trae el detalle y usa los valores elegidos
+const pAuto = S.buildChannelProfile([...year('historical', 2023, nav(2023)), ...year('historical', 2024, nav(2024)), ...year('historical', 2025, nav(2025))], 'ecommerce', cfgA, 2027);
+t('el perfil trae el detalle de la selección automática (3 tipos)', pAuto.tuning.mode === 'auto' && ['holiday', 'event', 'season'].every((k) => pAuto.tuning.detail[k]), pAuto.tuning);
+const pMan = S.buildChannelProfile([...year('historical', 2023, nav(2023)), ...year('historical', 2024, nav(2024))], 'ecommerce', cfg, 2027);
+t('en manual el perfil lo indica y no hay detalle', pMan.tuning.mode === 'manual' && !Object.keys(pMan.tuning.detail).length);
+// el k elegido llega a los factores
+const cfgFuerte = S.effectiveConfig({ eventShrinkageK: 0.5, eventMinSamples: 2, tuneMode: 'manual' });
+const cfgDebil = S.effectiveConfig({ eventShrinkageK: 1e9, tuneMode: 'manual' });
+const evTest = year('historical', 2024, (d) => (d === iso(2024, 5, 15) || d === iso(2024, 5, 16) ? { mult: 1.5, event: 'Hot Sale' } : {}));
+const f1 = S.buildChannelProfile([...evTest, ...year('historical', 2025, (d) => (d === iso(2025, 5, 15) ? { mult: 1.5, event: 'Hot Sale' } : {}))], 'ecommerce', cfgFuerte, 2027).events['event:hot sale'];
+const f2 = S.buildChannelProfile([...evTest, ...year('historical', 2025, (d) => (d === iso(2025, 5, 15) ? { mult: 1.5, event: 'Hot Sale' } : {}))], 'ecommerce', cfgDebil, 2027).events['event:hot sale'];
+t('eventShrinkageK propio por tipo: k bajo deja el factor cerca de lo observado y «sin ajuste» lo deja en 1', f1.applied && f1.factor > 1.3 && Math.abs(f2.factor - 1) < 1e-6, { f1: f1.factor, f2: f2.factor });
 
 console.log(bad ? `${bad} falla(s)` : 'Todo bien'); process.exit(bad ? 1 : 0);

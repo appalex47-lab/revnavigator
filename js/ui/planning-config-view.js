@@ -47,6 +47,11 @@
         <div class="field field--check"><label><input type="checkbox" data-action="plan-setting" data-key="includeActualHistory" ${cfg.includeActualHistory !== false ? 'checked' : ''}>
           Usar también la venta real cargada como historia</label>
           <span class="field__hint">Suma la Venta real de años anteriores al planeado (días cerrados) al Histórico. Si un día está en los dos, gana la Venta real.</span></div>
+        <div class="field"><label for="pc-tune">Encogimiento y mínimo de días</label>
+          <select id="pc-tune" data-action="plan-setting" data-key="tuneMode">
+            <option value="auto" ${cfg.tuneMode !== 'manual' ? 'selected' : ''}>Automático (se prueba y se elige solo)</option>
+            <option value="manual" ${cfg.tuneMode === 'manual' ? 'selected' : ''}>Manual (los valores de abajo)</option></select>
+          <span class="field__hint">Automático: por canal, con tus datos, se prueba qué k y mínimo de días predicen mejor festivos, eventos y temporadas y se usa el mejor si la mejora es clara. Se recalcula solo al cambiar datos. Detalle en Estacionalidad.</span></div>
         <div class="field"><label for="pc-smooth">Método de suavizado</label>
           <select id="pc-smooth" data-action="plan-setting" data-key="smoothing">
             ${Object.entries(FP.seasonalityView.SMOOTH).map(([k, l]) => `<option value="${k}" ${k === cfg.smoothing ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
