@@ -119,7 +119,9 @@
         g = profile.events[`event:${S().keyOf(tag.event)}`];
         if (!g) warnings.push(`"${tag.event}" no tiene histórico: factor 1.`);
       } else if (tag.holiday) {
-        g = profile.events[`holiday:${S().keyOf(tag.holiday)}`] || profile.events['holiday:*'];
+        // Un festivo con pocas muestras no se aplica solo: se usa el factor de «Festivo (general)» (antes quedaba en 1).
+        const own = profile.events[`holiday:${S().keyOf(tag.holiday)}`];
+        g = own && own.applied ? own : profile.events['holiday:*'] || own;
         if (!g) warnings.push(`Festivo "${tag.holiday}" sin histórico: factor 1.`);
       }
       if (g && g.applied) { f.event = W().applyIntensity(g.factor, α.events); used.push(g.confidence); }
@@ -232,7 +234,7 @@
     const methodId = p.method || cfg.method;
     const method = cfg.methods[methodId];
     const components = method.components;
-    const histRecords = p.store ? FP.dataStore.records(p.store, 'historical') : [];
+    const histRecords = p.store ? S().sourceRecords(p.store, cfg) : [];
     const profiles = p.profiles || S().buildProfiles(histRecords, cfg, year);
     const tags = p.tags || buildTags(year, { store: p.store, events: p.events });
     const explicit = p.explicit || (cfg.useExplicitPlan ? explicitPlan(p.store, year) : explicitPlan(null, year));
@@ -562,7 +564,7 @@
       confidence: W().worstConfidence(usedConf),
       settings: { smoothing: cfg.smoothing, outlierMadK: cfg.outlierMadK, minSamples: cfg.minSamples, shrinkageK: cfg.shrinkageK,
         calendarEvidenceZ: cfg.calendarEvidenceZ, eventFactorBounds: cfg.eventFactorBounds, monthMinCoverage: cfg.monthMinCoverage,
-        historicalPeriod: cfg.historicalPeriod,
+        historicalPeriod: cfg.historicalPeriod, includeActualHistory: cfg.includeActualHistory !== false,
         standardShape: cfg.standardShape, generalAov: cfg.generalAov },
       dataSources: {
         explicitPlanDays: C().channelIds.reduce((a, ch) => a + plan.channels[ch].days.filter((r) => r.explicit).length, 0),
@@ -580,7 +582,7 @@
    */
   function compareMethods({ store, settings, year }) {
     const cfg = S().effectiveConfig(settings);
-    const hist = FP.dataStore.records(store, 'historical');
+    const hist = S().sourceRecords(store, cfg);
     const profiles = S().buildProfiles(hist, cfg, year);
     const out = {};
     C().channelIds.forEach((ch) => {

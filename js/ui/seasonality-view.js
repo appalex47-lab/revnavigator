@@ -85,6 +85,7 @@
         <div><dt>Suavizado</dt><dd class="kpi-sm">${esc(SMOOTH[cfg.smoothing])}</dd></div>
       </dl>
       ${p.monthly.note ? `<p class="note note--warning">${esc(p.monthly.note)}</p>` : ''}
+      <p class="field__hint">Datos usados: ${F().integer(p.sources.historical)} días de Histórico${cfg.includeActualHistory === false ? '' : ` y ${F().integer(p.sources.actual)} días de Venta real`}. ${cfg.includeActualHistory === false ? 'La Venta real no se usa (se puede activar en Configuración de planeación).' : 'Si un día está en las dos cargas, cuenta la Venta real.'}</p>
       ${p.monthly.partialYears.length ? `<p class="field__hint">Años parciales (no cuentan para el peso mensual, sí para día de semana, calendario y eventos): ${esc(p.monthly.partialYears.join(', '))}.</p>` : ''}
 
       <div class="grid-2 grid-2--tight grid-2--wide-left">

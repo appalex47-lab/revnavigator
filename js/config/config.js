@@ -277,6 +277,8 @@
       algorithmVersion: 'planning-v1',
       /** Periodo histórico: 'before_target' = todo el histórico anterior al año planeado; 'all'; 'custom' (from/to). */
       historicalPeriod: { mode: 'before_target', from: null, to: null },
+      /** Además del Histórico, usar la Venta real cargada (días cerrados) de los años anteriores al planeado. Gana la Venta real si un día está en las dos. */
+      includeActualHistory: true,
       /** Métodos de distribución comparables. El aplicado se elige en configuración; nunca se elige solo. */
       methods: {
         A: { label: 'Uniforme', description: 'Mismo peso para todos los días del año.', components: [] },
